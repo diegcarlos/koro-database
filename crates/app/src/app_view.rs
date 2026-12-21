@@ -2027,6 +2027,7 @@ impl RootView {
                 }))
                 .child(
                     div()
+                        .flex_1()
                         .flex()
                         .items_center()
                         .gap_1()
@@ -2054,84 +2055,91 @@ impl RootView {
                                 .child(name),
                         ),
                 )
-                .when(loading, |s| {
-                    s.child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.primary)
-                            .child("Carregando..."),
-                    )
-                })
-                .when(!loading && detail.is_some(), |s| {
-                    s.child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child(detail.unwrap_or_default()),
-                    )
-                })
-                .when(can_open_data, |s| {
-                    s.child(
-                        div()
-                            .id(SharedString::from(open_data_id))
-                            .p(px(2.0))
-                            .rounded(px(3.0))
-                            .hover(|h| h.bg(palette.primary_tint(0.22)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_table_data(
-                                    conn_id,
-                                    open_db.clone(),
-                                    open_schema.clone(),
-                                    open_table.clone(),
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::Table, 11.0, palette.primary)),
-                    )
-                })
-                .when(is_table, |s| {
-                    s.child(
-                        div()
-                            .id(SharedString::from(open_ddl_id))
-                            .p(px(2.0))
-                            .rounded(px(3.0))
-                            .hover(|h| h.bg(palette.primary_tint(0.22)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_table_structure(
-                                    conn_id,
-                                    ddl_db.clone(),
-                                    ddl_schema.clone(),
-                                    ddl_table.clone(),
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::Edit, 11.0, palette.text_secondary)),
-                    )
-                })
-                .when(is_schema, |s| {
-                    s.child(
-                        div()
-                            .id(SharedString::from(new_tbl_id))
-                            .p(px(2.0))
-                            .rounded(px(3.0))
-                            .hover(|h| h.bg(palette.primary_tint(0.22)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_new_table_editor(
-                                    conn_id,
-                                    sch_db.clone(),
-                                    sch_name.clone(),
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::Add, 11.0, palette.primary)),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .when(loading, |s| {
+                            s.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.primary)
+                                    .child("Carregando..."),
+                            )
+                        })
+                        .when(!loading && detail.is_some(), |s| {
+                            s.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(detail.unwrap_or_default()),
+                            )
+                        })
+                        .when(is_table, |s| {
+                            s.child(
+                                div()
+                                    .id(SharedString::from(open_ddl_id))
+                                    .p(px(2.0))
+                                    .rounded(px(3.0))
+                                    .hover(|h| h.bg(palette.primary_tint(0.22)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_table_structure(
+                                            conn_id,
+                                            ddl_db.clone(),
+                                            ddl_schema.clone(),
+                                            ddl_table.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(IconName::Edit, 11.0, palette.text_secondary)),
+                            )
+                        })
+                        .when(can_open_data, |s| {
+                            s.child(
+                                div()
+                                    .id(SharedString::from(open_data_id))
+                                    .p(px(2.0))
+                                    .rounded(px(3.0))
+                                    .hover(|h| h.bg(palette.primary_tint(0.22)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_table_data(
+                                            conn_id,
+                                            open_db.clone(),
+                                            open_schema.clone(),
+                                            open_table.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(IconName::Table, 11.0, palette.primary)),
+                            )
+                        })
+                        .when(is_schema, |s| {
+                            s.child(
+                                div()
+                                    .id(SharedString::from(new_tbl_id))
+                                    .p(px(2.0))
+                                    .rounded(px(3.0))
+                                    .hover(|h| h.bg(palette.primary_tint(0.22)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_new_table_editor(
+                                            conn_id,
+                                            sch_db.clone(),
+                                            sch_name.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(IconName::Add, 11.0, palette.primary)),
+                            )
+                        }),
+                ),
         );
 
         if expanded {
