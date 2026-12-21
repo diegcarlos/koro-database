@@ -1,0 +1,120 @@
+# Matriz de Paridade — RustDBeaver vs DBeaver Community Edition
+
+> Documento vivo de acompanhamento conforme Seção 11.5 de `IMPLEMENTAÇÃO.md`.
+>
+> **Estados permitidos:**
+> - `NOT_STARTED` — não iniciada
+> - `IN_PROGRESS` — em desenvolvimento
+> - `PARTIAL` — parcialmente implementada
+> - `IMPLEMENTED` — implementada
+> - `TESTED` — implementada e validada com testes
+> - `NOT_APPLICABLE` — não aplicável ao SGBD/contexto
+
+---
+
+## 1. Fundação e Design System (Fase 1)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Arquitetura modular Cargo Workspace (Core sem GPUI) | Fundação | Alta | Todos | TESTED | Plugins OSGi (`dbeaver.core` vs `dbeaver.ui`) | `cargo test --workspace` | Workspace com `core`, `storage`, `sql`, `drivers/postgres`, `app` |
+| Inicialização GPUI Wayland/X11 (não-headless) | Fundação | Alta | Todos | IMPLEMENTED | Launcher SWT/Eclipse RCP | Compilado; requer validação visual local | `gpui_platform` com features `wayland`, `x11` |
+| Dark Theme e Light Theme com identidade laranja (`#F97316`) | Aparência | Alta | Todos | IMPLEMENTED | Temas CSS e4 (`e4-dark-dbeaver-widgets.css`) | Transição testada em `core` | Alternância em tempo real e persistência |
+| Biblioteca de ícones Remix Icon (zero emojis) | Aparência | Alta | Todos | IMPLEMENTED | Ícones Eclipse/DBeaver UI | 19 SVGs verificados | 19 SVGs oficiais embutidos via `AssetSource` |
+| Menu Bar superior | Layout | Alta | Todos | IMPLEMENTED | `org.eclipse.ui.main.menu` | Compilado | Ações futuras marcadas com `[Fase 2]` / `[Fase 3]` / `[Fase 5]` / `[Fase 6]` / `[Fase 7]` |
+| Barra de ferramentas principal | Layout | Alta | Todos | IMPLEMENTED | `org.eclipse.ui.main.toolbar` | Compilado | Ações da Fase 1 operacionais |
+| Database Navigator lateral recolhível e redimensionável | Layout | Alta | Todos | IMPLEMENTED | `org.jkiss.dbeaver.ui.navigator` | Clamping testado em `core` | Drag handle vertical; exibe drivers registrados e estado vazio real |
+| Área central com sistema de abas | Layout | Alta | Todos | TESTED | Editor Stack Eclipse e4 | `app_state_manages_tabs_safely` | Abrir, trocar e fechar abas |
+| Painéis inferiores (Resultados, Logs, Mensagens) recolhíveis e redimensionáveis | Layout | Alta | Todos | IMPLEMENTED | Bottom PartStack (Results/Query Log/Output) | Clamping e logs testados em `core` | Drag handle horizontal; logs reais da sessão |
+| Status Bar | Layout | Média | Todos | IMPLEMENTED | TrimBar inferior | Compilado | Tema clicável, aba ativa, drivers e persistência |
+| Command Palette (`Ctrl+Shift+P`) | Navegação | Alta | Todos | IMPLEMENTED | Quick Access (`Ctrl+3`) | Compilado | Overlay modal com ações reais da Fase 1 |
+| Sistema de atalhos de teclado | Navegação | Alta | Todos | IMPLEMENTED | Key Bindings Eclipse | Compilado | `Ctrl+Shift+P`, `Ctrl+B`, `Ctrl+J`, `Ctrl+Shift+T`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Q`, `Esc` |
+| Persistência local atômica de configurações (XDG) | Storage | Alta | Todos | TESTED | Workspace Preferences | 4 testes em `rust_dbeaver_storage` | Escrita `.tmp` + `rename` com sanitização |
+| Contrato `DatabaseDriver` e `DatabaseCapabilities` | Drivers | Alta | Todos | TESTED | `DBPDriver` / `DBPDataSourceProvider` | `driver_registry_*` + `registers_postgres_driver_*` | `PostgresDriver` registrado como referência |
+
+---
+
+## 2. Gerenciamento de Conexões e Drivers (Fase 2)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Criar / editar / duplicar / excluir conexão | Conexões | Alta | Todos | NOT_STARTED | Connection Wizard | — | Planejado para Fase 2 |
+| Testar conexão | Conexões | Alta | Todos | NOT_STARTED | Test Connection button | — | Planejado para Fase 2 |
+| Abrir e fechar conexão / múltiplas simultâneas | Conexões | Alta | Todos | NOT_STARTED | Connect/Disconnect | — | Planejado para Fase 2 |
+| Reconexão automática | Conexões | Média | Todos | NOT_STARTED | Invalidate/Reconnect | — | Planejado para Fase 2 |
+| SSL/TLS e SSH Tunnel | Conexões | Alta | PG, MySQL, MariaDB | NOT_STARTED | Network/SSL tabs | — | Planejado para Fase 2 |
+| Propriedades específicas do driver e timeouts | Conexões | Média | Todos | NOT_STARTED | Driver Properties | — | Planejado para Fase 2 |
+| Cofre seguro de credenciais (`SecretStore`) | Segurança | Alta | Todos | NOT_STARTED | Secure Storage | — | Planejado para Fase 2 |
+| Pastas, favoritos, histórico, import/export | Conexões | Média | Todos | NOT_STARTED | Navigator Folders | — | Planejado para Fase 2 |
+| Driver PostgreSQL completo | Drivers | Alta | PostgreSQL | PARTIAL | `org.jkiss.dbeaver.ext.postgresql` | — | Apenas descriptor e capabilities criados na Fase 1 |
+| Driver Firebird | Drivers | Alta | Firebird | NOT_STARTED | `org.jkiss.dbeaver.ext.firebird` | — | Próximo driver após PostgreSQL |
+| Driver SQLite | Drivers | Média | SQLite | NOT_STARTED | `org.jkiss.dbeaver.ext.sqlite` | — | Planejado pós-PostgreSQL |
+| Driver MySQL / MariaDB | Drivers | Média | MySQL, MariaDB | NOT_STARTED | `org.jkiss.dbeaver.ext.mysql` | — | Planejado pós-PostgreSQL |
+| Driver Microsoft SQL Server | Drivers | Média | SQL Server | NOT_STARTED | `org.jkiss.dbeaver.ext.mssql` | — | Planejado |
+| Driver Oracle Database | Drivers | Baixa | Oracle | NOT_STARTED | `org.jkiss.dbeaver.ext.oracle` | — | Planejado |
+| Driver CockroachDB | Drivers | Baixa | CockroachDB | NOT_STARTED | `org.jkiss.dbeaver.ext.postgresql` | — | Planejado |
+| Driver DuckDB | Drivers | Média | DuckDB | NOT_STARTED | `org.jkiss.dbeaver.ext.duckdb` | — | Planejado |
+| Driver H2 | Drivers | Baixa | H2 | NOT_STARTED | `org.jkiss.dbeaver.ext.h2` | — | Planejado |
+
+---
+
+## 3. Database Navigator (Fase 2)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Árvore lazy-loading (DB, Schema, Tables, Views, MatViews) | Navigator | Alta | PG e outros | NOT_STARTED | `DatabaseNavigatorTree` | — | Modelos `MetadataNodeKind` criados no `core` |
+| Columns, Indexes, PK, FK, Constraints, Sequences, Triggers | Navigator | Alta | PG e outros | NOT_STARTED | Object folders | — | Planejado para Fase 2 |
+| Functions, Procedures, Events, Roles, Users, Extensions | Navigator | Média | Conforme capability | NOT_STARTED | Object folders | — | Respeitar `DatabaseCapabilities` |
+| Busca, filtros, favoritos e menu de contexto | Navigator | Alta | Todos | NOT_STARTED | Navigator Filter/Context Menu | — | Planejado para Fase 2 |
+| Criar, renomear, excluir objetos, copiar nome/SQL | Navigator | Média | Todos | NOT_STARTED | Object Actions | — | Planejado para Fase 2 |
+
+---
+
+## 4. SQL Editor e Query Manager (Fase 3)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Editor de texto real multi-abas com numeração de linhas | SQL Editor | Alta | Todos | NOT_STARTED | `SQLEditor` | — | Apenas aba placeholder estruturada na Fase 1 |
+| Syntax highlighting por dialeto | SQL Editor | Alta | Todos | NOT_STARTED | `SQLSyntaxManager` | — | Enum `SqlDialect` criado em `crates/sql` |
+| Autocomplete / IntelliSense (tabelas, colunas, funções) | SQL Editor | Alta | Todos | NOT_STARTED | `SQLCompletionProcessor` | — | Planejado para Fase 3 |
+| Execução de instrução atual, script e cancelamento | SQL Editor | Alta | Todos | NOT_STARTED | Execute SQL / Stop | — | Requer runtime Tokio + driver PG |
+| Busca/substituição, comentários, formatação SQL | SQL Editor | Média | Todos | NOT_STARTED | SQL Formatter | — | Planejado para Fase 3 |
+| Abrir/salvar `.sql`, parâmetros, templates, snippets | SQL Editor | Média | Todos | NOT_STARTED | Script Manager | — | Planejado para Fase 3 |
+| Code folding, bracket matching, auto-indent | SQL Editor | Baixa | Todos | NOT_STARTED | Eclipse TextEditor | — | Planejado para Fase 3 |
+| Query Manager / histórico persistido | Query Manager | Alta | Todos | NOT_STARTED | `QueryManagerView` | — | Planejado para Fase 3 |
+
+---
+
+## 5. Data Grid (Fase 4)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Grid virtualizado com paginação no banco | Data Grid | Alta | Todos | NOT_STARTED | `ResultSetViewer` | — | Requisito obrigatório Seção 11.4 |
+| Ordenação e filtros executados no banco | Data Grid | Alta | Todos | NOT_STARTED | ResultSet Filter/Sort | — | Planejado para Fase 4 |
+| Edição inline, insert, delete, duplicar e pending changes | Data Grid | Alta | Todos | NOT_STARTED | ResultSet Editing | — | Com controle transacional |
+| Copiar célula/linha/INSERT/CSV e exibição de NULL/tipos | Data Grid | Média | Todos | NOT_STARTED | Advanced Copy | — | Planejado para Fase 4 |
+| Redimensionar, reordenar, ocultar e fixar colunas | Data Grid | Média | Todos | NOT_STARTED | Grid Columns | — | Planejado para Fase 4 |
+| Visualizadores JSON, XML, binário e imagem | Data Grid | Baixa | Todos | NOT_STARTED | Value Panel | — | Planejado para Fase 4 |
+
+---
+
+## 6. Database Structure Editor / DDL (Fase 5)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| Criar/alterar/excluir tabelas, colunas, tipos, defaults | DDL | Alta | Todos | NOT_STARTED | Object Editor | — | Planejado para Fase 5 |
+| Gerenciar PK, FK, índices e constraints | DDL | Alta | Todos | NOT_STARTED | Constraints/Indexes Tab | — | Planejado para Fase 5 |
+| Gerar SQL DDL e confirmação de ações destrutivas | DDL | Alta | Todos | NOT_STARTED | Save DDL Dialog | — | Planejado para Fase 5 |
+
+---
+
+## 7. Ferramentas Avançadas e Preferências (Fases 6 e 7)
+
+| Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
+|---|---|---|---|---|---|---|---|
+| ER Diagram interativo (pan, zoom, layout, exportar) | ERD | Média | Todos | NOT_STARTED | `org.jkiss.dbeaver.ui.editors.erd` | — | Planejado para Fase 6 |
+| Data Transfer (CSV, JSON, XML, XLSX, SQL, TXT, Parquet) | Data Transfer | Média | Todos | NOT_STARTED | Export/Import Data Wizard | — | Planejado para Fase 6 |
+| Execution Plans (`EXPLAIN` / `EXPLAIN ANALYZE`) | Monitoramento | Média | Conforme capability | NOT_STARTED | Explain Plan Tab | — | Planejado para Fase 6 |
+| Sessions, Process List, Locks, Transactions, Stats | Monitoramento | Média | Conforme capability | NOT_STARTED | Session Manager | — | Planejado para Fase 6 |
+| Gerenciamento de Usuários, Roles e Grants | Segurança | Média | Conforme capability | NOT_STARTED | Users/Roles Editor | — | Planejado para Fase 6 |
+| Tela completa de Preferências por categoria | Configurações | Média | Todos | NOT_STARTED | Eclipse Preferences | — | Planejado para Fase 7 |
+| Recuperação de sessão e atalhos configuráveis | Acabamento | Média | Todos | NOT_STARTED | Workbench State | — | Planejado para Fase 7 |

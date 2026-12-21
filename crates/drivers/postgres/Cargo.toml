@@ -1,0 +1,9 @@
+[package]
+name = "rust_dbeaver_postgres"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Driver PostgreSQL de referência para o RustDBeaver"
+
+[dependencies]
+rust_dbeaver_core.workspace = true

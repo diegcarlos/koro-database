@@ -1,0 +1,11 @@
+[package]
+name = "rust_dbeaver_core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Camada de domínio, contratos de drivers, metadados e estado da aplicação (sem GPUI)"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

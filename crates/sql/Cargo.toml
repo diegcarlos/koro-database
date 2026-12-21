@@ -1,0 +1,6 @@
+[package]
+name = "rust_dbeaver_sql"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Motor SQL (dialetos, tokenizer, formatter e autocomplete) do RustDBeaver"

@@ -1,0 +1,18 @@
+[package]
+name = "rust_dbeaver_app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Interface desktop nativa em GPUI para o RustDBeaver"
+
+[[bin]]
+name = "rust-dbeaver"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+rust_dbeaver_core.workspace = true
+rust_dbeaver_storage.workspace = true
+rust_dbeaver_postgres.workspace = true
