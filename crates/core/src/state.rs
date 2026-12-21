@@ -16,6 +16,9 @@ use crate::settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN,
 };
+use crate::tools::{
+    ErdDiagram, ExecutionPlan, MonitoringSnapshot, RolesSnapshot, TransferReport,
+};
 
 const MAX_CONNECTION_HISTORY: usize = 50;
 pub const MAX_QUERY_HISTORY: usize = 500;
@@ -71,6 +74,60 @@ pub enum WorkspaceTab {
         draft: TableStructure,
         loading: bool,
     },
+    /// Aba de plano de execução (`EXPLAIN` / `EXPLAIN ANALYZE`).
+    ExecutionPlan {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        sql: String,
+        analyze: bool,
+        loading: bool,
+        show_raw_json: bool,
+        plan: Option<ExecutionPlan>,
+        error: Option<String>,
+    },
+    /// Aba de monitoramento de sessões, locks e estatísticas.
+    Monitoring {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        loading: bool,
+        snapshot: Option<MonitoringSnapshot>,
+        error: Option<String>,
+    },
+    /// Aba de diagrama entidade-relacionamento (ERD) interativo.
+    ErDiagram {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+        loading: bool,
+        diagram: Option<ErdDiagram>,
+        error: Option<String>,
+    },
+    /// Aba de importação e exportação de dados (Data Transfer).
+    DataTransfer {
+        id: Uuid,
+        title: String,
+        connection_id: Option<Uuid>,
+        database: String,
+        schema: String,
+        table: String,
+        source_result: Option<QueryResultSet>,
+        running: bool,
+        last_report: Option<TransferReport>,
+        last_error: Option<String>,
+    },
+    /// Aba de gerenciamento de usuários, roles e permissões.
+    UserManager {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        loading: bool,
+        snapshot: Option<RolesSnapshot>,
+        error: Option<String>,
+    },
 }
 
 impl WorkspaceTab {
@@ -81,6 +138,11 @@ impl WorkspaceTab {
             Self::SqlEditor { title, .. } => title.as_str(),
             Self::TableData { title, .. } => title.as_str(),
             Self::TableStructure { title, .. } => title.as_str(),
+            Self::ExecutionPlan { title, .. } => title.as_str(),
+            Self::Monitoring { title, .. } => title.as_str(),
+            Self::ErDiagram { title, .. } => title.as_str(),
+            Self::DataTransfer { title, .. } => title.as_str(),
+            Self::UserManager { title, .. } => title.as_str(),
         }
     }
 }
@@ -581,6 +643,140 @@ impl AppState {
             original: None,
             draft,
             loading: false,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Abre uma nova aba de Execution Plan para uma consulta SQL.
+    pub fn open_execution_plan_tab(
+        &mut self,
+        connection_id: Uuid,
+        sql: String,
+        analyze: bool,
+    ) -> usize {
+        let title = if analyze {
+            "EXPLAIN ANALYZE".to_string()
+        } else {
+            "EXPLAIN".to_string()
+        };
+        self.tabs.push(WorkspaceTab::ExecutionPlan {
+            id: Uuid::new_v4(),
+            title,
+            connection_id,
+            sql,
+            analyze,
+            loading: true,
+            show_raw_json: false,
+            plan: None,
+            error: None,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Abre ou reutiliza a aba de Monitoramento para uma conexão.
+    pub fn open_monitoring_tab(&mut self, connection_id: Uuid, conn_name: &str) -> usize {
+        if let Some(idx) = self.tabs.iter().position(|t| {
+            matches!(t, WorkspaceTab::Monitoring { connection_id: cid, .. } if *cid == connection_id)
+        }) {
+            self.active_tab = idx;
+            return idx;
+        }
+        self.tabs.push(WorkspaceTab::Monitoring {
+            id: Uuid::new_v4(),
+            title: format!("Monitor: {conn_name}"),
+            connection_id,
+            loading: true,
+            snapshot: None,
+            error: None,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Abre ou reutiliza a aba de ER Diagram para um schema específico.
+    pub fn open_erd_tab(
+        &mut self,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+    ) -> usize {
+        if let Some(idx) = self.tabs.iter().position(|t| {
+            matches!(
+                t,
+                WorkspaceTab::ErDiagram { connection_id: cid, database: db, schema: sc, .. }
+                if *cid == connection_id && *db == database && *sc == schema
+            )
+        }) {
+            self.active_tab = idx;
+            return idx;
+        }
+        let title = format!("ERD: {schema}");
+        self.tabs.push(WorkspaceTab::ErDiagram {
+            id: Uuid::new_v4(),
+            title,
+            connection_id,
+            database,
+            schema,
+            loading: true,
+            diagram: None,
+            error: None,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Abre uma aba de Data Transfer pré-configurada com tabela ou resultado em memória.
+    pub fn open_data_transfer_tab(
+        &mut self,
+        connection_id: Option<Uuid>,
+        database: String,
+        schema: String,
+        table: String,
+        source_result: Option<QueryResultSet>,
+    ) -> usize {
+        let title = if table.is_empty() {
+            "Data Transfer".to_string()
+        } else {
+            format!("Transfer: {table}")
+        };
+        self.tabs.push(WorkspaceTab::DataTransfer {
+            id: Uuid::new_v4(),
+            title,
+            connection_id,
+            database,
+            schema,
+            table,
+            source_result,
+            running: false,
+            last_report: None,
+            last_error: None,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Abre ou reutiliza a aba de gerenciamento de usuários e roles de uma conexão.
+    pub fn open_user_manager_tab(&mut self, connection_id: Uuid, conn_name: &str) -> usize {
+        if let Some(idx) = self.tabs.iter().position(|t| {
+            matches!(t, WorkspaceTab::UserManager { connection_id: cid, .. } if *cid == connection_id)
+        }) {
+            self.active_tab = idx;
+            return idx;
+        }
+        self.tabs.push(WorkspaceTab::UserManager {
+            id: Uuid::new_v4(),
+            title: format!("Roles: {conn_name}"),
+            connection_id,
+            loading: true,
+            snapshot: None,
+            error: None,
         });
         let new_index = self.tabs.len() - 1;
         self.active_tab = new_index;

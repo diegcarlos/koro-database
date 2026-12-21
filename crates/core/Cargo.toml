@@ -8,5 +8,6 @@ description = "Camada de domínio, contratos de drivers, metadados e estado da a
 [dependencies]
 async-trait.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

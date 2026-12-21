@@ -16,6 +16,7 @@ pub mod query;
 pub mod security;
 pub mod settings;
 pub mod state;
+pub mod tools;
 
 pub use capabilities::DatabaseCapabilities;
 pub use connection::{
@@ -44,6 +45,14 @@ pub use settings::{
     ThemeMode,
 };
 pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, MAX_QUERY_HISTORY, WorkspaceTab};
+pub use tools::{
+    ActiveSessionInfo, DatabaseRole, DatabaseStatInfo, ErdColumnInfo, ErdDiagram, ErdRelation,
+    ErdTableNode, ExecutionPlan, ExecutionPlanNode, LockInfo, MonitoringSnapshot, ObjectGrant,
+    RolesSnapshot, TransferExportOptions, TransferFormat, TransferImportOptions, TransferMode,
+    TransferReport, auto_layout_erd, build_import_insert_statements, export_erd_mermaid,
+    export_result_set, generate_create_role_sql, generate_drop_role_sql, generate_grant_sql,
+    generate_revoke_sql, parse_csv_rows, parse_json_rows, parse_postgres_explain_json,
+};
 
 #[cfg(test)]
 mod tests {
@@ -409,5 +418,224 @@ mod tests {
 
         let drop_sql = generate_drop_table_ddl("public", "items");
         assert_eq!(drop_sql, "DROP TABLE \"public\".\"items\"");
+    }
+
+    #[test]
+    fn parses_postgres_explain_json_nested_plan() {
+        let raw = r#"[
+          {
+            "Plan": {
+              "Node Type": "Limit",
+              "Startup Cost": 0.42,
+              "Total Cost": 12.5,
+              "Plan Rows": 10,
+              "Actual Total Time": 0.85,
+              "Actual Rows": 5,
+              "Plans": [
+                {
+                  "Node Type": "Index Scan",
+                  "Relation Name": "users",
+                  "Alias": "u",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 12.0,
+                  "Plan Rows": 100,
+                  "Index Cond": "(id > 0)"
+                }
+              ]
+            },
+            "Planning Time": 0.25,
+            "Execution Time": 1.12
+          }
+        ]"#;
+
+        let plan = parse_postgres_explain_json("SELECT * FROM users LIMIT 10", true, raw)
+            .expect("EXPLAIN válido");
+        assert!(plan.analyze);
+        assert_eq!(plan.planning_time_ms, Some(0.25));
+        assert_eq!(plan.execution_time_ms, Some(1.12));
+        let root = plan.root.expect("nó raiz");
+        assert_eq!(root.node_type, "Limit");
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].relation.as_deref(), Some("users"));
+        assert_eq!(root.children[0].index_cond.as_deref(), Some("(id > 0)"));
+    }
+
+    #[test]
+    fn erd_auto_layout_and_mermaid_export() {
+        let mut diagram = ErdDiagram {
+            database: "app".into(),
+            schema: "public".into(),
+            tables: vec![
+                ErdTableNode {
+                    name: "orders".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    columns: vec![
+                        ErdColumnInfo {
+                            name: "id".into(),
+                            data_type: "integer".into(),
+                            is_pk: true,
+                            is_fk: false,
+                            nullable: false,
+                        },
+                        ErdColumnInfo {
+                            name: "user_id".into(),
+                            data_type: "integer".into(),
+                            is_pk: false,
+                            is_fk: true,
+                            nullable: false,
+                        },
+                    ],
+                },
+                ErdTableNode {
+                    name: "users".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    columns: vec![ErdColumnInfo {
+                        name: "id".into(),
+                        data_type: "integer".into(),
+                        is_pk: true,
+                        is_fk: false,
+                        nullable: false,
+                    }],
+                },
+            ],
+            relations: vec![ErdRelation {
+                name: "fk_orders_users".into(),
+                source_table: "orders".into(),
+                source_column: "user_id".into(),
+                target_table: "users".into(),
+                target_column: "id".into(),
+            }],
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+        };
+
+        auto_layout_erd(&mut diagram);
+        // Tabela referenciada (users) deve ser posicionada primeiro
+        assert_eq!(diagram.tables[0].name, "users");
+        assert!(diagram.tables[1].x > diagram.tables[0].x);
+
+        let mermaid = export_erd_mermaid(&diagram);
+        assert!(mermaid.starts_with("erDiagram\n"));
+        assert!(mermaid.contains("users {"));
+        assert!(mermaid.contains("orders }o--|| users"));
+    }
+
+    #[test]
+    fn data_transfer_export_import_roundtrip() {
+        let result = QueryResultSet {
+            statement: "SELECT id, name FROM public.users".into(),
+            columns: vec![
+                ColumnInfo {
+                    name: "id".into(),
+                    type_name: "int4".into(),
+                },
+                ColumnInfo {
+                    name: "name".into(),
+                    type_name: "text".into(),
+                },
+            ],
+            rows: vec![
+                vec![CellValue::Text("1".into()), CellValue::Text("Ada, Lovelace".into())],
+                vec![CellValue::Text("2".into()), CellValue::Null],
+            ],
+            rows_affected: None,
+            elapsed_ms: 5,
+            truncated: false,
+        };
+
+        let csv = export_result_set(
+            &result,
+            &TransferExportOptions {
+                format: TransferFormat::Csv,
+                delimiter: ',',
+                include_header: true,
+                null_repr: "NULL".into(),
+                table_name: "public.users".into(),
+            },
+        );
+        assert!(csv.contains("\"Ada, Lovelace\""));
+        let (cols, rows) = parse_csv_rows(&csv, ',', true).expect("parse CSV");
+        assert_eq!(cols, vec!["id", "name"]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][1], "Ada, Lovelace");
+        assert_eq!(rows[1][1], "NULL");
+
+        let json = export_result_set(
+            &result,
+            &TransferExportOptions {
+                format: TransferFormat::Json,
+                delimiter: ',',
+                include_header: true,
+                null_repr: "NULL".into(),
+                table_name: "public.users".into(),
+            },
+        );
+        let (jcols, jrows) = parse_json_rows(&json).expect("parse JSON");
+        assert_eq!(jcols, vec!["id", "name"]);
+        assert_eq!(jrows.len(), 2);
+
+        let sql = export_result_set(
+            &result,
+            &TransferExportOptions {
+                format: TransferFormat::Sql,
+                delimiter: ',',
+                include_header: true,
+                null_repr: "NULL".into(),
+                table_name: "public.users".into(),
+            },
+        );
+        assert!(sql.contains("INSERT INTO \"public\".\"users\""));
+
+        let xml = export_result_set(
+            &result,
+            &TransferExportOptions {
+                format: TransferFormat::Xml,
+                delimiter: ',',
+                include_header: true,
+                null_repr: "NULL".into(),
+                table_name: "public.users".into(),
+            },
+        );
+        assert!(xml.contains("<name null=\"true\"/>"));
+
+        let txt = export_result_set(
+            &result,
+            &TransferExportOptions {
+                format: TransferFormat::Txt,
+                delimiter: '\t',
+                include_header: true,
+                null_repr: "NULL".into(),
+                table_name: "public.users".into(),
+            },
+        );
+        assert!(txt.contains("id\tname"));
+
+        let stmts = build_import_insert_statements("public", "users", &cols, &rows, "NULL", 2)
+            .expect("INSERTs em lote");
+        assert_eq!(stmts.len(), 1);
+        assert!(stmts[0].contains("('2', NULL)"));
+    }
+
+    #[test]
+    fn generates_role_and_grant_sql() {
+        let create = generate_create_role_sql("app_ro", Some("s'ecret"), true, false, false)
+            .expect("CREATE ROLE");
+        assert!(create.contains("CREATE ROLE \"app_ro\" WITH LOGIN NOSUPERUSER NOCREATEDB PASSWORD 's''ecret';"));
+        assert_eq!(
+            generate_drop_role_sql("app_ro").unwrap(),
+            "DROP ROLE \"app_ro\";"
+        );
+        assert_eq!(
+            generate_grant_sql("select", "public", "users", "app_ro").unwrap(),
+            "GRANT SELECT ON TABLE \"public\".\"users\" TO \"app_ro\";"
+        );
+        assert_eq!(
+            generate_revoke_sql("ALL", "public", "users", "app_ro").unwrap(),
+            "REVOKE ALL ON TABLE \"public\".\"users\" FROM \"app_ro\";"
+        );
+        assert!(generate_grant_sql("DROP_ALL", "public", "users", "app_ro").is_err());
     }
 }

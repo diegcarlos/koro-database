@@ -1,4 +1,5 @@
 mod actions;
+mod advanced_tools;
 mod app_view;
 mod assets;
 mod bridge;
@@ -32,6 +33,7 @@ use crate::bridge::AsyncBridge;
 fn main() {
     let paths = AppPaths::default_xdg();
     let scripts_dir = paths.scripts_dir();
+    let exports_dir = paths.exports_dir();
     let settings_store = JsonSettingsStore::new(&paths);
     let connections_store = JsonConnectionsStore::new(&paths);
     let history_store = JsonHistoryStore::new(&paths);
@@ -95,6 +97,7 @@ fn main() {
                             connections_store,
                             history_store,
                             scripts_dir,
+                            exports_dir,
                             secret_store,
                             bridge,
                             warnings,

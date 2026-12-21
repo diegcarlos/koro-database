@@ -6,6 +6,7 @@ pub mod paths;
 pub mod script_io;
 pub mod secret_store;
 pub mod settings_store;
+pub mod transfer_io;
 
 pub use connections_store::{ConnectionsStore, JsonConnectionsStore};
 pub use history_store::{HistoryStore, JsonHistoryStore};
@@ -13,6 +14,7 @@ pub use paths::AppPaths;
 pub use script_io::{load_sql_script, save_sql_script};
 pub use secret_store::LocalSecretStore;
 pub use settings_store::{JsonSettingsStore, SettingsStore};
+pub use transfer_io::{read_transfer_file, write_transfer_file};
 
 #[cfg(test)]
 mod tests {
@@ -160,5 +162,17 @@ mod tests {
         save_sql_script(&script_path, "SELECT now();").unwrap();
         let script_text = load_sql_script(&script_path).unwrap();
         assert_eq!(script_text, "SELECT now();");
+    }
+
+    #[test]
+    fn transfer_io_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let export_path = paths.exports_dir().join("users.csv");
+        let content = "id,name\n1,Ada\n";
+
+        write_transfer_file(&export_path, content).unwrap();
+        assert!(export_path.exists());
+        assert_eq!(read_transfer_file(&export_path).unwrap(), content);
     }
 }

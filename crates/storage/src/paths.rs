@@ -49,4 +49,9 @@ impl AppPaths {
     pub fn scripts_dir(&self) -> PathBuf {
         self.config_dir.join("scripts")
     }
+
+    /// Diretório padrão para exportações/importações de Data Transfer.
+    pub fn exports_dir(&self) -> PathBuf {
+        self.config_dir.join("exports")
+    }
 }

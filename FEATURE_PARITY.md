@@ -112,10 +112,10 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| ER Diagram interativo (pan, zoom, layout, exportar) | ERD | Média | Todos | NOT_STARTED | `org.jkiss.dbeaver.ui.editors.erd` | — | Planejado para Fase 6 |
-| Data Transfer (CSV, JSON, XML, XLSX, SQL, TXT, Parquet) | Data Transfer | Média | Todos | NOT_STARTED | Export/Import Data Wizard | — | Planejado para Fase 6 |
-| Execution Plans (`EXPLAIN` / `EXPLAIN ANALYZE`) | Monitoramento | Média | Conforme capability | NOT_STARTED | Explain Plan Tab | — | Planejado para Fase 6 |
-| Sessions, Process List, Locks, Transactions, Stats | Monitoramento | Média | Conforme capability | NOT_STARTED | Session Manager | — | Planejado para Fase 6 |
-| Gerenciamento de Usuários, Roles e Grants | Segurança | Média | Conforme capability | NOT_STARTED | Users/Roles Editor | — | Planejado para Fase 6 |
+| ER Diagram interativo (pan, zoom, layout, exportar) | ERD | Média | PostgreSQL | TESTED | `org.jkiss.dbeaver.ui.editors.erd` | `erd_auto_layout_and_mermaid_export` | Canvas GPUI com arrastar cards/pan/zoom, lista de FKs e exportação Mermaid |
+| Data Transfer (CSV, JSON, SQL, XML, TXT) | Data Transfer | Média | PostgreSQL | PARTIAL | Export/Import Data Wizard | `data_transfer_export_import_roundtrip` + `transfer_io_roundtrip` | Exportação CSV/JSON/SQL/XML/TXT e importação CSV/TXT/JSON transacional; XLSX e Parquet pendentes |
+| Execution Plans (`EXPLAIN` / `EXPLAIN ANALYZE`) | Monitoramento | Média | PostgreSQL | TESTED | Explain Plan Tab | `parses_postgres_explain_json_nested_plan` | Visualização em árvore com barra de custo proporcional + toggle JSON bruto |
+| Sessions, Locks e Database Stats | Monitoramento | Média | PostgreSQL | IMPLEMENTED | Session Manager | Compilado; requer servidor PG real | `pg_stat_activity`, `pg_locks`, `pg_stat_database` e cancel/terminate de backend |
+| Gerenciamento de Usuários, Roles e Grants | Segurança | Média | PostgreSQL | TESTED | Users/Roles Editor | `generates_role_and_grant_sql` | Listar/criar/excluir roles (modal destrutivo) e `GRANT`/`REVOKE` de privilégios |
 | Tela completa de Preferências por categoria | Configurações | Média | Todos | NOT_STARTED | Eclipse Preferences | — | Planejado para Fase 7 |
 | Recuperação de sessão e atalhos configuráveis | Acabamento | Média | Todos | NOT_STARTED | Workbench State | — | Planejado para Fase 7 |

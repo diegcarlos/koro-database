@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use rust_dbeaver_core::{
     ConnectionProfile, ConnectionTestResult, CoreError, DatabaseSession, DriverRegistry,
-    MetadataNode, MetadataPath, QueryResultSet, SecretStore, TablePageRequest, TablePageResult,
-    TableStructure,
+    ErdDiagram, ExecutionPlan, MetadataNode, MetadataPath, MonitoringSnapshot, QueryResultSet,
+    RolesSnapshot, SecretStore, TablePageRequest, TablePageResult, TableStructure,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Mutex, oneshot};
@@ -226,6 +226,112 @@ impl AsyncBridge {
             let session = sessions.lock().await.get(&connection_id).cloned();
             let result = match session {
                 Some(s) => s.fetch_table_structure(&database, &schema, &table).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Executa `EXPLAIN` / `EXPLAIN ANALYZE` no runtime Tokio.
+    pub fn explain_query(
+        &self,
+        connection_id: Uuid,
+        sql: String,
+        analyze: bool,
+    ) -> oneshot::Receiver<Result<ExecutionPlan, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.explain_query(&sql, analyze).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Coleta snapshot de monitoramento (sessões, locks e estatísticas) no runtime Tokio.
+    pub fn fetch_monitoring_snapshot(
+        &self,
+        connection_id: Uuid,
+    ) -> oneshot::Receiver<Result<MonitoringSnapshot, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.fetch_monitoring_snapshot().await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Cancela ou encerra uma sessão ativa no servidor pelo PID.
+    pub fn control_session_backend(
+        &self,
+        connection_id: Uuid,
+        pid: i32,
+        terminate: bool,
+    ) -> oneshot::Receiver<Result<bool, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.control_session_backend(pid, terminate).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Extrai o diagrama ER de um schema no runtime Tokio.
+    pub fn fetch_schema_erd(
+        &self,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+    ) -> oneshot::Receiver<Result<ErdDiagram, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.fetch_schema_erd(&database, &schema).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Lista roles/usuários e permissões de tabela no runtime Tokio.
+    pub fn fetch_roles_snapshot(
+        &self,
+        connection_id: Uuid,
+    ) -> oneshot::Receiver<Result<RolesSnapshot, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.fetch_roles_snapshot().await,
                 None => Err(CoreError::Connection("Conexão não está ativa.".into())),
             };
             let _ = tx.send(result);

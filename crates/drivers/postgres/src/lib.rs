@@ -6,6 +6,7 @@
 
 mod connection;
 mod metadata;
+mod tools;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,8 +15,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use rust_dbeaver_core::{
     CellValue, ColumnInfo, ConnectionProfile, ConnectionTestResult, CoreError,
-    DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, MetadataNode, MetadataPath,
-    QueryResultSet, TablePageRequest, TablePageResult, TableStructure, quote_pg_ident,
+    DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, ErdDiagram, ExecutionPlan,
+    MetadataNode, MetadataPath, MonitoringSnapshot, QueryResultSet, RolesSnapshot,
+    TablePageRequest, TablePageResult, TableStructure, quote_pg_ident,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -274,6 +276,35 @@ impl DatabaseSession for PostgresSession {
     ) -> Result<TableStructure, CoreError> {
         let client = self.client_for_database(database).await?;
         metadata::fetch_table_structure(&client, database, schema, table).await
+    }
+
+    async fn explain_query(&self, sql: &str, analyze: bool) -> Result<ExecutionPlan, CoreError> {
+        tools::explain_query(&self.primary_client, sql, analyze).await
+    }
+
+    async fn fetch_monitoring_snapshot(&self) -> Result<MonitoringSnapshot, CoreError> {
+        tools::fetch_monitoring_snapshot(&self.primary_client, &self.server_version).await
+    }
+
+    async fn control_session_backend(
+        &self,
+        pid: i32,
+        terminate: bool,
+    ) -> Result<bool, CoreError> {
+        tools::control_session_backend(&self.primary_client, pid, terminate).await
+    }
+
+    async fn fetch_schema_erd(
+        &self,
+        database: &str,
+        schema: &str,
+    ) -> Result<ErdDiagram, CoreError> {
+        let client = self.client_for_database(database).await?;
+        tools::fetch_schema_erd(&client, database, schema).await
+    }
+
+    async fn fetch_roles_snapshot(&self) -> Result<RolesSnapshot, CoreError> {
+        tools::fetch_roles_snapshot(&self.primary_client).await
     }
 
     async fn close(&self) -> Result<(), CoreError> {

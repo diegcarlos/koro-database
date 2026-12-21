@@ -11,6 +11,7 @@ use crate::ddl::TableStructure;
 use crate::grid::{TablePageRequest, TablePageResult};
 use crate::metadata::{MetadataNode, MetadataPath};
 use crate::query::QueryResultSet;
+use crate::tools::{ErdDiagram, ExecutionPlan, MonitoringSnapshot, RolesSnapshot};
 
 /// Metadados descritivos de um driver registrado no sistema.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,49 @@ pub trait DatabaseSession: Send + Sync {
         schema: &str,
         table: &str,
     ) -> Result<TableStructure, CoreError>;
+
+    /// Gera o plano de execução (`EXPLAIN` / `EXPLAIN ANALYZE`) para uma instrução SQL.
+    async fn explain_query(&self, _sql: &str, _analyze: bool) -> Result<ExecutionPlan, CoreError> {
+        Err(CoreError::NotImplemented(
+            "Execution Plan não suportado por este driver.".into(),
+        ))
+    }
+
+    /// Coleta snapshot de sessões ativas, locks e estatísticas do servidor.
+    async fn fetch_monitoring_snapshot(&self) -> Result<MonitoringSnapshot, CoreError> {
+        Err(CoreError::NotImplemented(
+            "Monitoramento não suportado por este driver.".into(),
+        ))
+    }
+
+    /// Cancela ou encerra uma sessão ativa no servidor pelo PID.
+    async fn control_session_backend(
+        &self,
+        _pid: i32,
+        _terminate: bool,
+    ) -> Result<bool, CoreError> {
+        Err(CoreError::NotImplemented(
+            "Controle de sessões não suportado por este driver.".into(),
+        ))
+    }
+
+    /// Extrai tabelas, colunas, PKs e FKs de um schema para montagem do diagrama ER.
+    async fn fetch_schema_erd(
+        &self,
+        _database: &str,
+        _schema: &str,
+    ) -> Result<ErdDiagram, CoreError> {
+        Err(CoreError::NotImplemented(
+            "ER Diagram não suportado por este driver.".into(),
+        ))
+    }
+
+    /// Lista roles/usuários e permissões de tabela do servidor.
+    async fn fetch_roles_snapshot(&self) -> Result<RolesSnapshot, CoreError> {
+        Err(CoreError::NotImplemented(
+            "Gerenciamento de usuários/roles não suportado por este driver.".into(),
+        ))
+    }
 
     /// Encerra a sessão e libera recursos de rede.
     async fn close(&self) -> Result<(), CoreError>;
