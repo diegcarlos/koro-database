@@ -33,4 +33,5 @@ webpki-roots = "1.0"
 
 rust_dbeaver_core = { path = "crates/core" }
 rust_dbeaver_storage = { path = "crates/storage" }
+rust_dbeaver_sql = { path = "crates/sql" }
 rust_dbeaver_postgres = { path = "crates/drivers/postgres" }

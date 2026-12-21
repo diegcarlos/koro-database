@@ -8,6 +8,7 @@ use crate::capabilities::DatabaseCapabilities;
 use crate::connection::{ConnectionProfile, ConnectionTestResult, DriverKind};
 use crate::error::CoreError;
 use crate::metadata::{MetadataNode, MetadataPath};
+use crate::query::QueryResultSet;
 
 /// Metadados descritivos de um driver registrado no sistema.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,12 @@ pub trait DatabaseSession: Send + Sync {
 
     /// Lista os filhos sob demanda para um nó da árvore de metadados.
     async fn list_children(&self, path: &MetadataPath) -> Result<Vec<MetadataNode>, CoreError>;
+
+    /// Executa uma instrução SQL limitando o retorno a `max_rows` registros.
+    async fn execute_query(&self, sql: &str, max_rows: usize) -> Result<QueryResultSet, CoreError>;
+
+    /// Solicita o cancelamento da consulta em andamento no servidor.
+    async fn cancel_running(&self) -> Result<(), CoreError>;
 
     /// Encerra a sessão e libera recursos de rede.
     async fn close(&self) -> Result<(), CoreError>;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rust_dbeaver_core::{
     ConnectionProfile, ConnectionTestResult, CoreError, DatabaseSession, DriverRegistry,
-    MetadataNode, MetadataPath, SecretStore,
+    MetadataNode, MetadataPath, QueryResultSet, SecretStore,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Mutex, oneshot};
@@ -120,6 +120,45 @@ impl AsyncBridge {
             let session = sessions.lock().await.get(&connection_id).cloned();
             let result = match session {
                 Some(s) => s.list_children(&path).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Executa uma consulta SQL no runtime Tokio sem bloquear a interface.
+    pub fn execute_query(
+        &self,
+        connection_id: Uuid,
+        sql: String,
+        max_rows: usize,
+    ) -> oneshot::Receiver<Result<QueryResultSet, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.execute_query(&sql, max_rows).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Solicita cancelamento da consulta em execução no servidor.
+    pub fn cancel_query(&self, connection_id: Uuid) -> oneshot::Receiver<Result<(), CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.cancel_running().await,
                 None => Err(CoreError::Connection("Conexão não está ativa.".into())),
             };
             let _ = tx.send(result);

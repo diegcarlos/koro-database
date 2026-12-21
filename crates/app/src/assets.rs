@@ -42,6 +42,10 @@ pub enum IconName {
     User,
     Key,
     Filter,
+    Save,
+    FolderOpen,
+    History,
+    Magic,
 }
 
 impl IconName {
@@ -84,6 +88,10 @@ impl IconName {
             Self::User => "icons/remix/user-line.svg",
             Self::Key => "icons/remix/key-2-line.svg",
             Self::Filter => "icons/remix/filter-3-line.svg",
+            Self::Save => "icons/remix/save-line.svg",
+            Self::FolderOpen => "icons/remix/folder-open-line.svg",
+            Self::History => "icons/remix/history-line.svg",
+            Self::Magic => "icons/remix/magic-line.svg",
         }
     }
 
@@ -124,6 +132,10 @@ impl IconName {
         Self::User,
         Self::Key,
         Self::Filter,
+        Self::Save,
+        Self::FolderOpen,
+        Self::History,
+        Self::Magic,
     ];
 }
 
@@ -169,6 +181,10 @@ impl AssetSource for RemixAssets {
             "icons/remix/user-line.svg" => Some(include_bytes!("../../../assets/icons/remix/user-line.svg")),
             "icons/remix/key-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/key-2-line.svg")),
             "icons/remix/filter-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/filter-3-line.svg")),
+            "icons/remix/save-line.svg" => Some(include_bytes!("../../../assets/icons/remix/save-line.svg")),
+            "icons/remix/folder-open-line.svg" => Some(include_bytes!("../../../assets/icons/remix/folder-open-line.svg")),
+            "icons/remix/history-line.svg" => Some(include_bytes!("../../../assets/icons/remix/history-line.svg")),
+            "icons/remix/magic-line.svg" => Some(include_bytes!("../../../assets/icons/remix/magic-line.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))

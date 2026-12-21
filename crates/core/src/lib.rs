@@ -1,8 +1,8 @@
 //! Núcleo independente de UI do RustDBeaver.
 //!
 //! Este crate define contratos de drivers, sessões assíncronas, capabilities,
-//! cofre de credenciais, modelos de conexão e metadados, configurações
-//! persistíveis e o estado puro da aplicação (`AppState`).
+//! cofre de credenciais, modelos de conexão, metadados, queries, histórico,
+//! configurações persistíveis e o estado puro da aplicação (`AppState`).
 //! Por diretriz arquitetural, não possui nenhuma dependência de GPUI.
 
 pub mod capabilities;
@@ -10,6 +10,7 @@ pub mod connection;
 pub mod driver;
 pub mod error;
 pub mod metadata;
+pub mod query;
 pub mod security;
 pub mod settings;
 pub mod state;
@@ -22,13 +23,16 @@ pub use connection::{
 pub use driver::{DatabaseDriver, DatabaseSession, DriverDescriptor, DriverRegistry};
 pub use error::CoreError;
 pub use metadata::{MetadataNode, MetadataNodeKind, MetadataPath};
+pub use query::{
+    CellValue, ColumnInfo, QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet,
+};
 pub use security::{InMemorySecretStore, SecretStore};
 pub use settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, EDITOR_FONT_SIZE_MAX,
     EDITOR_FONT_SIZE_MIN, EditorSettings, LayoutSettings, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
     ThemeMode,
 };
-pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, WorkspaceTab};
+pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, MAX_QUERY_HISTORY, WorkspaceTab};
 
 #[cfg(test)]
 mod tests {
@@ -83,6 +87,15 @@ mod tests {
         }
     }
 
+    fn empty_state() -> AppState {
+        AppState::new(
+            AppSettings::default(),
+            vec![],
+            ConnectionsConfig::default(),
+            QueryHistoryConfig::default(),
+        )
+    }
+
     #[test]
     fn settings_sanitize_clamps_invalid_values() {
         let mut settings = AppSettings::default();
@@ -132,7 +145,7 @@ mod tests {
 
     #[test]
     fn app_state_manages_connections_filters_and_lazy_tree() {
-        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
+        let mut state = empty_state();
         let mut p1 = ConnectionProfile::new_postgres_default();
         p1.name = "Produção".into();
         p1.favorite = true;
@@ -202,8 +215,30 @@ mod tests {
     }
 
     #[test]
+    fn app_state_records_query_history_and_messages() {
+        let mut state = empty_state();
+        let profile = ConnectionProfile::new_postgres_default();
+        let pid = profile.id;
+        state.upsert_connection(profile);
+
+        state.record_query_history(Some(pid), "SELECT 1".into(), 5, 1, true, None);
+        assert_eq!(state.query_history.len(), 1);
+        assert_eq!(state.query_history[0].connection_name, "PostgreSQL Local");
+
+        state.push_message(false, "1 linha retornada");
+        state.push_message(true, "erro de sintaxe");
+        assert_eq!(state.messages.len(), 2);
+        assert!(state.messages[1].is_error);
+
+        state.clear_query_history();
+        assert!(state.query_history.is_empty());
+        state.clear_messages();
+        assert!(state.messages.is_empty());
+    }
+
+    #[test]
     fn app_state_manages_tabs_safely() {
-        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
+        let mut state = empty_state();
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active_tab_ref().unwrap().title(), "Boas-vindas");
 
@@ -228,7 +263,7 @@ mod tests {
 
     #[test]
     fn app_state_toggles_theme_and_panels_with_clamping() {
-        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
+        let mut state = empty_state();
         assert_eq!(state.settings.theme, ThemeMode::Dark);
         state.toggle_theme();
         assert_eq!(state.settings.theme, ThemeMode::Light);
@@ -242,15 +277,21 @@ mod tests {
         assert!(!state.settings.layout.bottom_panel_visible);
         state.select_bottom_tab(BottomPanelTab::Messages);
         assert!(state.settings.layout.bottom_panel_visible);
-        assert_eq!(state.settings.layout.active_bottom_tab, BottomPanelTab::Messages);
+        assert_eq!(
+            state.settings.layout.active_bottom_tab,
+            BottomPanelTab::Messages
+        );
 
         state.set_bottom_panel_height(1000.0);
-        assert_eq!(state.settings.layout.bottom_panel_height, BOTTOM_PANEL_HEIGHT_MAX);
+        assert_eq!(
+            state.settings.layout.bottom_panel_height,
+            BOTTOM_PANEL_HEIGHT_MAX
+        );
     }
 
     #[test]
     fn app_state_clears_and_records_logs() {
-        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
+        let mut state = empty_state();
         assert_eq!(state.logs.len(), 1);
         state.push_log(LogLevel::Warning, "test", "Aviso de teste");
         assert_eq!(state.logs.len(), 2);

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
@@ -6,19 +7,33 @@ use gpui::{
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, ConnectionProfile, LogLevel, MetadataNode, MetadataNodeKind,
-    MetadataPath, SecretStore, SslMode, ThemeMode, WorkspaceTab,
+    MetadataPath, QueryResultSet, SecretStore, SslMode, ThemeMode, WorkspaceTab,
 };
-use rust_dbeaver_storage::{ConnectionsStore, JsonConnectionsStore, JsonSettingsStore, SettingsStore};
+use rust_dbeaver_sql::{
+    CompletionItem, SqlDialect, TokenKind, format_sql, line_col_to_byte_offset, split_statements,
+    statement_at_offset, suggest_completions, toggle_line_comment, tokenize_line,
+};
+use rust_dbeaver_storage::{
+    ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore, JsonSettingsStore,
+    SettingsStore, save_sql_script,
+};
 use uuid::Uuid;
 
 use crate::actions::{
-    ClearLogs, CloseActiveTab, CloseOverlay, NewSqlTab, Quit, ToggleBottomPanel,
-    ToggleCommandPalette, ToggleSidebar, ToggleTheme,
+    ClearLogs, CloseActiveTab, CloseOverlay, FormatSql, NewSqlTab, Quit, RunCurrentStatement,
+    RunFullScript, SaveSqlScript, ToggleBottomPanel, ToggleCommandPalette, ToggleComment,
+    ToggleSidebar, ToggleTheme, TriggerAutocomplete,
 };
 use crate::assets::{IconName, icon};
 use crate::bridge::AsyncBridge;
 use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
+use crate::sql_editor::{
+    apply_completion, backspace_at, clamp_cursor, collect_catalog_hints, delete_at,
+    insert_newline_with_indent, insert_text_at,
+};
 use crate::theme::ThemePalette;
+
+const MAX_RESULT_ROWS: usize = 500;
 
 /// Menus disponíveis na barra superior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,12 +97,17 @@ enum PaletteCommand {
     NewConnection,
     NewSqlTab,
     CloseActiveTab,
+    RunCurrentStatement,
+    RunFullScript,
+    FormatSql,
+    SaveSqlScript,
     ToggleSidebar,
     ToggleBottomPanel,
     ToggleTheme,
     ShowResults,
     ShowLogs,
     ShowMessages,
+    ShowHistory,
     ClearLogs,
     Quit,
 }
@@ -107,11 +127,13 @@ enum MenuEntryAction {
 /// View raiz do aplicativo desktop em GPUI.
 ///
 /// Apresenta o estado mantido em `AppState` e delega toda operação de rede,
-/// autenticação e introspecção de metadados ao `AsyncBridge` (runtime Tokio).
+/// autenticação, introspecção e execução SQL ao `AsyncBridge` (runtime Tokio).
 pub struct RootView {
     state: AppState,
     settings_store: JsonSettingsStore,
     connections_store: JsonConnectionsStore,
+    history_store: JsonHistoryStore,
+    scripts_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
     bridge: Arc<AsyncBridge>,
     focus_handle: FocusHandle,
@@ -119,6 +141,9 @@ pub struct RootView {
     command_palette_open: bool,
     connection_dialog: Option<ConnectionDialogState>,
     filter_focused: bool,
+    editor_focused: bool,
+    autocomplete_items: Vec<CompletionItem>,
+    autocomplete_selected: usize,
     resize: Option<ResizeState>,
     persistence_status: SharedString,
 }
@@ -130,6 +155,8 @@ impl RootView {
         state: AppState,
         settings_store: JsonSettingsStore,
         connections_store: JsonConnectionsStore,
+        history_store: JsonHistoryStore,
+        scripts_dir: PathBuf,
         secret_store: Arc<dyn SecretStore>,
         bridge: Arc<AsyncBridge>,
         load_warnings: Vec<String>,
@@ -143,6 +170,8 @@ impl RootView {
             state,
             settings_store,
             connections_store,
+            history_store,
+            scripts_dir,
             secret_store,
             bridge,
             focus_handle,
@@ -150,6 +179,9 @@ impl RootView {
             command_palette_open: false,
             connection_dialog: None,
             filter_focused: false,
+            editor_focused: false,
+            autocomplete_items: Vec::new(),
+            autocomplete_selected: 0,
             resize: None,
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
@@ -183,10 +215,19 @@ impl RootView {
         }
     }
 
+    fn persist_history(&mut self) {
+        if let Err(err) = self.history_store.save(&self.state.query_history_config()) {
+            self.state
+                .push_log(LogLevel::Error, "storage", err.to_string());
+        }
+    }
+
     fn open_new_connection_dialog(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.command_palette_open = false;
         self.filter_focused = false;
+        self.editor_focused = false;
+        self.autocomplete_items.clear();
         self.connection_dialog = Some(ConnectionDialogState::new_postgres());
         cx.notify();
     }
@@ -206,6 +247,7 @@ impl RootView {
         self.open_menu = None;
         self.command_palette_open = false;
         self.filter_focused = false;
+        self.editor_focused = false;
         self.connection_dialog = Some(ConnectionDialogState::from_profile(&profile, password));
         cx.notify();
     }
@@ -288,8 +330,11 @@ impl RootView {
                         }
                         Ok(Err(err)) => {
                             dialog.test_feedback = Some((false, err.to_string()));
-                            this.state
-                                .push_log(LogLevel::Error, "postgres", format!("Teste falhou: {err}"));
+                            this.state.push_log(
+                                LogLevel::Error,
+                                "postgres",
+                                format!("Teste falhou: {err}"),
+                            );
                         }
                         Err(_) => {
                             dialog.test_feedback =
@@ -325,11 +370,7 @@ impl RootView {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(Ok((version, roots))) => {
-                        let short_ver = version
-                            .split(',')
-                            .next()
-                            .unwrap_or(&version)
-                            .to_string();
+                        let short_ver = version.split(',').next().unwrap_or(&version).to_string();
                         this.state.mark_connected(id, short_ver.clone());
                         this.state.set_connection_roots(id, roots);
                         this.state
@@ -484,6 +525,323 @@ impl RootView {
         .detach();
     }
 
+    fn active_sql_connection_id(&self) -> Option<Uuid> {
+        if let Some(WorkspaceTab::SqlEditor { connection_id, .. }) = self.state.active_tab_ref()
+            && let Some(id) = connection_id
+            && self.state.connected_ids.contains(id)
+        {
+            return Some(*id);
+        }
+        self.state
+            .selected_connection_id
+            .filter(|id| self.state.connected_ids.contains(id))
+            .or_else(|| self.state.connected_ids.iter().copied().next())
+    }
+
+    fn run_sql(&mut self, full_script: bool, cx: &mut Context<Self>) {
+        let tab_idx = self.state.active_tab;
+        let Some(conn_id) = self.active_sql_connection_id() else {
+            self.state.push_message(
+                true,
+                "Nenhuma conexão ativa. Conecte-se a um servidor PostgreSQL antes de executar SQL.",
+            );
+            self.state.select_bottom_tab(BottomPanelTab::Messages);
+            cx.notify();
+            return;
+        };
+
+        let sql_to_run = match self.state.tabs.get_mut(tab_idx) {
+            Some(WorkspaceTab::SqlEditor {
+                content,
+                cursor_line,
+                cursor_col,
+                running,
+                connection_id,
+                last_error,
+                ..
+            }) => {
+                *connection_id = Some(conn_id);
+                *last_error = None;
+                let stmt = if full_script {
+                    let parts = split_statements(content);
+                    if parts.is_empty() {
+                        content.trim().to_string()
+                    } else {
+                        parts
+                            .into_iter()
+                            .map(|s| s.text)
+                            .collect::<Vec<_>>()
+                            .join(";\n")
+                    }
+                } else {
+                    let offset = line_col_to_byte_offset(content, *cursor_line, *cursor_col);
+                    statement_at_offset(content, offset)
+                        .map(|s| s.text)
+                        .unwrap_or_default()
+                };
+                if stmt.trim().is_empty() {
+                    self.state
+                        .push_message(true, "Nenhuma instrução SQL para executar.");
+                    self.state.select_bottom_tab(BottomPanelTab::Messages);
+                    cx.notify();
+                    return;
+                }
+                *running = true;
+                stmt
+            }
+            _ => {
+                self.state.open_sql_tab();
+                self.state.push_message(
+                    false,
+                    "Nova aba SQL aberta. Digite uma consulta e pressione Ctrl+Enter.",
+                );
+                self.state.select_bottom_tab(BottomPanelTab::Messages);
+                cx.notify();
+                return;
+            }
+        };
+
+        self.autocomplete_items.clear();
+        let rx = self
+            .bridge
+            .execute_query(conn_id, sql_to_run.clone(), MAX_RESULT_ROWS);
+        self.state
+            .push_log(LogLevel::Info, "sql", "Executando consulta SQL...");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(res)) => {
+                        let row_count = res.rows.len();
+                        let elapsed = res.elapsed_ms;
+                        let summary = if res.columns.is_empty() {
+                            format!(
+                                "Comando concluído em {elapsed} ms ({} linha(s) afetada(s)).",
+                                res.rows_affected.unwrap_or(0)
+                            )
+                        } else if res.truncated {
+                            format!(
+                                "{row_count} linha(s) exibidas (limite de {MAX_RESULT_ROWS} atingido) em {elapsed} ms."
+                            )
+                        } else {
+                            format!("{row_count} linha(s) retornada(s) em {elapsed} ms.")
+                        };
+
+                        if let Some(WorkspaceTab::SqlEditor {
+                            running,
+                            last_result,
+                            last_error,
+                            ..
+                        }) = this.state.tabs.get_mut(tab_idx)
+                        {
+                            *running = false;
+                            *last_result = Some(res);
+                            *last_error = None;
+                        }
+                        this.state.push_message(false, summary.clone());
+                        this.state.push_log(LogLevel::Info, "sql", summary);
+                        this.state.record_query_history(
+                            Some(conn_id),
+                            sql_to_run,
+                            elapsed,
+                            row_count,
+                            true,
+                            None,
+                        );
+                        this.persist_history();
+                        this.state.select_bottom_tab(BottomPanelTab::Results);
+                    }
+                    Ok(Err(err)) => {
+                        let err_text = err.to_string();
+                        if let Some(WorkspaceTab::SqlEditor {
+                            running,
+                            last_error,
+                            ..
+                        }) = this.state.tabs.get_mut(tab_idx)
+                        {
+                            *running = false;
+                            *last_error = Some(err_text.clone());
+                        }
+                        this.state.push_message(true, err_text.clone());
+                        this.state
+                            .push_log(LogLevel::Error, "sql", format!("Erro SQL: {err_text}"));
+                        this.state.record_query_history(
+                            Some(conn_id),
+                            sql_to_run,
+                            0,
+                            0,
+                            false,
+                            Some(err_text),
+                        );
+                        this.persist_history();
+                        this.state.select_bottom_tab(BottomPanelTab::Messages);
+                    }
+                    Err(_) => {
+                        if let Some(WorkspaceTab::SqlEditor { running, .. }) =
+                            this.state.tabs.get_mut(tab_idx)
+                        {
+                            *running = false;
+                        }
+                        this.state
+                            .push_message(true, "Falha interna ao aguardar resultado da query.");
+                        this.state.select_bottom_tab(BottomPanelTab::Messages);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_active_query(&mut self, cx: &mut Context<Self>) {
+        let Some(conn_id) = self.active_sql_connection_id() else {
+            return;
+        };
+        let rx = self.bridge.cancel_query(conn_id);
+        self.state
+            .push_log(LogLevel::Warning, "sql", "Solicitando cancelamento da consulta...");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(())) => this.state.push_message(false, "Cancelamento solicitado."),
+                    Ok(Err(err)) => this
+                        .state
+                        .push_message(true, format!("Falha ao cancelar: {err}")),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn format_active_sql(&mut self, cx: &mut Context<Self>) {
+        if let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            dirty,
+            ..
+        }) = self.state.tabs.get_mut(self.state.active_tab)
+        {
+            *content = format_sql(content);
+            *dirty = true;
+            clamp_cursor(content, cursor_line, cursor_col);
+            self.state
+                .push_log(LogLevel::Info, "sql", "Script SQL formatado.");
+            cx.notify();
+        }
+    }
+
+    fn toggle_comment_active_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            dirty,
+            ..
+        }) = self.state.tabs.get_mut(self.state.active_tab)
+        {
+            *content = toggle_line_comment(content, *cursor_line);
+            *dirty = true;
+            clamp_cursor(content, cursor_line, cursor_col);
+            cx.notify();
+        }
+    }
+
+    fn trigger_autocomplete(&mut self, cx: &mut Context<Self>) {
+        let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            ..
+        }) = self.state.active_tab_ref()
+        else {
+            return;
+        };
+        let offset = line_col_to_byte_offset(content, *cursor_line, *cursor_col);
+        let roots = self
+            .active_sql_connection_id()
+            .and_then(|id| self.state.navigator_trees.get(&id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let catalog = collect_catalog_hints(roots);
+        self.autocomplete_items = suggest_completions(content, offset, &catalog);
+        self.autocomplete_selected = 0;
+        cx.notify();
+    }
+
+    fn accept_autocomplete(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.autocomplete_items.get(index).cloned() else {
+            return;
+        };
+        if let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            dirty,
+            ..
+        }) = self.state.tabs.get_mut(self.state.active_tab)
+        {
+            apply_completion(content, cursor_line, cursor_col, &item.label);
+            *dirty = true;
+        }
+        self.autocomplete_items.clear();
+        cx.notify();
+    }
+
+    fn save_active_sql_script(&mut self, cx: &mut Context<Self>) {
+        let scripts_dir = self.scripts_dir.clone();
+        let save_info = match self.state.tabs.get(self.state.active_tab) {
+            Some(WorkspaceTab::SqlEditor {
+                title,
+                content,
+                file_path,
+                ..
+            }) => {
+                let target = file_path
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| scripts_dir.join(title));
+                Some((target, content.clone()))
+            }
+            _ => None,
+        };
+
+        let Some((target, content)) = save_info else {
+            return;
+        };
+        match save_sql_script(&target, &content) {
+            Ok(()) => {
+                let saved_path = target.display().to_string();
+                if let Some(WorkspaceTab::SqlEditor {
+                    dirty, file_path, ..
+                }) = self.state.tabs.get_mut(self.state.active_tab)
+                {
+                    *dirty = false;
+                    *file_path = Some(saved_path.clone());
+                }
+                self.state.push_log(
+                    LogLevel::Info,
+                    "scripts",
+                    format!("Script salvo em {saved_path}"),
+                );
+                self.persistence_status = SharedString::from("Script SQL salvo");
+            }
+            Err(err) => {
+                self.state
+                    .push_log(LogLevel::Error, "scripts", err.to_string());
+                self.state.select_bottom_tab(BottomPanelTab::Logs);
+            }
+        }
+        cx.notify();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -494,81 +852,240 @@ impl RootView {
         let mods = &event.keystroke.modifiers;
 
         if self.connection_dialog.is_some() {
-            if key == "escape" {
-                self.connection_dialog = None;
-                cx.notify();
-                return;
-            }
-            if key == "tab" {
-                if let Some(dialog) = self.connection_dialog.as_mut() {
-                    dialog.active_field = if mods.shift {
-                        dialog.active_field.prev()
-                    } else {
-                        dialog.active_field.next()
-                    };
-                }
-                cx.notify();
-                return;
-            }
-            if key == "enter" {
-                self.submit_connection_dialog(cx);
-                return;
-            }
-            if key == "backspace" {
-                if let Some(dialog) = self.connection_dialog.as_mut() {
-                    dialog.active_value_mut().pop();
-                    dialog.error_message = None;
-                }
-                cx.notify();
-                return;
-            }
-            if !mods.control
-                && !mods.alt
-                && !mods.platform
-                && let Some(ch) = &event.keystroke.key_char
-                && !ch.is_empty()
-                && !ch.chars().any(|c| c.is_control())
-            {
-                if let Some(dialog) = self.connection_dialog.as_mut() {
-                    if matches!(dialog.active_field, ConnectionField::Port | ConnectionField::Timeout)
-                        && !ch.chars().all(|c| c.is_ascii_digit())
-                    {
-                        return;
-                    }
-                    dialog.active_value_mut().push_str(ch);
-                    dialog.error_message = None;
-                }
-                cx.notify();
-            }
+            self.handle_dialog_key(key, mods, event.keystroke.key_char.as_deref(), cx);
             return;
         }
 
         if self.filter_focused {
-            if key == "escape" {
-                self.filter_focused = false;
-                cx.notify();
-                return;
+            self.handle_filter_key(key, mods, event.keystroke.key_char.as_deref(), cx);
+            return;
+        }
+
+        if self.editor_focused
+            && matches!(self.state.active_tab_ref(), Some(WorkspaceTab::SqlEditor { .. }))
+        {
+            self.handle_editor_key(key, mods, event.keystroke.key_char.as_deref(), cx);
+        }
+    }
+
+    fn handle_dialog_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if key == "escape" {
+            self.connection_dialog = None;
+            cx.notify();
+            return;
+        }
+        if key == "tab" {
+            if let Some(dialog) = self.connection_dialog.as_mut() {
+                dialog.active_field = if mods.shift {
+                    dialog.active_field.prev()
+                } else {
+                    dialog.active_field.next()
+                };
             }
-            if key == "backspace" {
-                let mut current = self.state.navigator_filter.clone();
-                current.pop();
-                self.state.set_navigator_filter(current);
-                cx.notify();
-                return;
+            cx.notify();
+            return;
+        }
+        if key == "enter" {
+            self.submit_connection_dialog(cx);
+            return;
+        }
+        if key == "backspace" {
+            if let Some(dialog) = self.connection_dialog.as_mut() {
+                dialog.active_value_mut().pop();
+                dialog.error_message = None;
             }
-            if !mods.control
-                && !mods.alt
-                && !mods.platform
-                && let Some(ch) = &event.keystroke.key_char
-                && !ch.is_empty()
-                && !ch.chars().any(|c| c.is_control())
-            {
-                let mut current = self.state.navigator_filter.clone();
-                current.push_str(ch);
-                self.state.set_navigator_filter(current);
-                cx.notify();
+            cx.notify();
+            return;
+        }
+        if !mods.control
+            && !mods.alt
+            && !mods.platform
+            && let Some(ch) = key_char
+            && !ch.is_empty()
+            && !ch.chars().any(|c| c.is_control())
+        {
+            if let Some(dialog) = self.connection_dialog.as_mut() {
+                if matches!(dialog.active_field, ConnectionField::Port | ConnectionField::Timeout)
+                    && !ch.chars().all(|c| c.is_ascii_digit())
+                {
+                    return;
+                }
+                dialog.active_value_mut().push_str(ch);
+                dialog.error_message = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn handle_filter_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if key == "escape" {
+            self.filter_focused = false;
+            cx.notify();
+            return;
+        }
+        if key == "backspace" {
+            let mut current = self.state.navigator_filter.clone();
+            current.pop();
+            self.state.set_navigator_filter(current);
+            cx.notify();
+            return;
+        }
+        if !mods.control
+            && !mods.alt
+            && !mods.platform
+            && let Some(ch) = key_char
+            && !ch.is_empty()
+            && !ch.chars().any(|c| c.is_control())
+        {
+            let mut current = self.state.navigator_filter.clone();
+            current.push_str(ch);
+            self.state.set_navigator_filter(current);
+            cx.notify();
+        }
+    }
+
+    fn handle_editor_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        // Navegação no popup de autocomplete
+        if !self.autocomplete_items.is_empty() {
+            match key {
+                "escape" => {
+                    self.autocomplete_items.clear();
+                    cx.notify();
+                    return;
+                }
+                "down" => {
+                    self.autocomplete_selected =
+                        (self.autocomplete_selected + 1) % self.autocomplete_items.len();
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.autocomplete_selected = if self.autocomplete_selected == 0 {
+                        self.autocomplete_items.len() - 1
+                    } else {
+                        self.autocomplete_selected - 1
+                    };
+                    cx.notify();
+                    return;
+                }
+                "tab" | "enter" => {
+                    self.accept_autocomplete(self.autocomplete_selected, cx);
+                    return;
+                }
+                _ => {}
             }
         }
+
+        if mods.control || mods.alt || mods.platform {
+            return;
+        }
+
+        let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            dirty,
+            ..
+        }) = self.state.tabs.get_mut(self.state.active_tab)
+        else {
+            return;
+        };
+
+        match key {
+            "enter" => {
+                insert_newline_with_indent(content, cursor_line, cursor_col);
+                *dirty = true;
+            }
+            "backspace" => {
+                backspace_at(content, cursor_line, cursor_col);
+                *dirty = true;
+            }
+            "delete" => {
+                delete_at(content, *cursor_line, *cursor_col);
+                *dirty = true;
+            }
+            "tab" => {
+                insert_text_at(content, cursor_line, cursor_col, "    ");
+                *dirty = true;
+            }
+            "left" => {
+                if *cursor_col > 0 {
+                    *cursor_col -= 1;
+                } else if *cursor_line > 0 {
+                    *cursor_line -= 1;
+                    *cursor_col = content
+                        .split('\n')
+                        .nth(*cursor_line)
+                        .map(|l| l.chars().count())
+                        .unwrap_or(0);
+                }
+            }
+            "right" => {
+                let line_len = content
+                    .split('\n')
+                    .nth(*cursor_line)
+                    .map(|l| l.chars().count())
+                    .unwrap_or(0);
+                let total_lines = content.split('\n').count();
+                if *cursor_col < line_len {
+                    *cursor_col += 1;
+                } else if *cursor_line + 1 < total_lines {
+                    *cursor_line += 1;
+                    *cursor_col = 0;
+                }
+            }
+            "up" => {
+                if *cursor_line > 0 {
+                    *cursor_line -= 1;
+                    clamp_cursor(content, cursor_line, cursor_col);
+                }
+            }
+            "down" => {
+                let total_lines = content.split('\n').count();
+                if *cursor_line + 1 < total_lines {
+                    *cursor_line += 1;
+                    clamp_cursor(content, cursor_line, cursor_col);
+                }
+            }
+            "home" => *cursor_col = 0,
+            "end" => {
+                *cursor_col = content
+                    .split('\n')
+                    .nth(*cursor_line)
+                    .map(|l| l.chars().count())
+                    .unwrap_or(0);
+            }
+            _ => {
+                if let Some(ch) = key_char
+                    && !ch.is_empty()
+                    && !ch.chars().any(|c| c.is_control())
+                {
+                    insert_text_at(content, cursor_line, cursor_col, ch);
+                    *dirty = true;
+                } else {
+                    return;
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn execute_command(&mut self, command: PaletteCommand, cx: &mut Context<Self>) {
@@ -585,10 +1102,29 @@ impl RootView {
             }
             PaletteCommand::NewSqlTab => {
                 self.state.open_sql_tab();
+                self.editor_focused = true;
+                self.filter_focused = false;
             }
             PaletteCommand::CloseActiveTab => {
                 let active = self.state.active_tab;
                 self.state.close_tab(active);
+                self.autocomplete_items.clear();
+            }
+            PaletteCommand::RunCurrentStatement => {
+                self.run_sql(false, cx);
+                return;
+            }
+            PaletteCommand::RunFullScript => {
+                self.run_sql(true, cx);
+                return;
+            }
+            PaletteCommand::FormatSql => {
+                self.format_active_sql(cx);
+                return;
+            }
+            PaletteCommand::SaveSqlScript => {
+                self.save_active_sql_script(cx);
+                return;
             }
             PaletteCommand::ToggleSidebar => {
                 self.state.toggle_sidebar();
@@ -612,6 +1148,10 @@ impl RootView {
             }
             PaletteCommand::ShowMessages => {
                 self.state.select_bottom_tab(BottomPanelTab::Messages);
+                self.persist_settings();
+            }
+            PaletteCommand::ShowHistory => {
+                self.state.select_bottom_tab(BottomPanelTab::History);
                 self.persist_settings();
             }
             PaletteCommand::ClearLogs => {
@@ -687,6 +1227,18 @@ impl RootView {
             MetadataNodeKind::Event => IconName::Flashlight,
             MetadataNodeKind::Role | MetadataNodeKind::User => IconName::User,
             MetadataNodeKind::Extension => IconName::Plug,
+        }
+    }
+
+    fn token_color(kind: TokenKind, palette: &ThemePalette) -> gpui::Rgba {
+        match kind {
+            TokenKind::Keyword => palette.primary,
+            TokenKind::DataType => palette.warning,
+            TokenKind::Function => palette.warning,
+            TokenKind::String => palette.success,
+            TokenKind::Number => palette.warning,
+            TokenKind::Comment => palette.text_secondary,
+            _ => palette.text_primary,
         }
     }
 
@@ -827,19 +1379,16 @@ impl RootView {
                     kind: MenuEntryAction::Command(PaletteCommand::NewSqlTab),
                 },
                 MenuEntry {
+                    label: "Salvar script SQL",
+                    shortcut: "Ctrl+S",
+                    icon_name: IconName::Save,
+                    kind: MenuEntryAction::Command(PaletteCommand::SaveSqlScript),
+                },
+                MenuEntry {
                     label: "Fechar aba ativa",
                     shortcut: "Ctrl+W",
                     icon_name: IconName::Close,
                     kind: MenuEntryAction::Command(PaletteCommand::CloseActiveTab),
-                },
-                MenuEntry {
-                    label: "Abrir arquivo SQL [Fase 3]",
-                    shortcut: "",
-                    icon_name: IconName::Folder,
-                    kind: MenuEntryAction::FutureFeature {
-                        phase: "Fase 3",
-                        name: "Abrir arquivo SQL",
-                    },
                 },
                 MenuEntry {
                     label: "Sair",
@@ -882,13 +1431,22 @@ impl RootView {
                     kind: MenuEntryAction::Command(PaletteCommand::NewConnection),
                 },
                 MenuEntry {
-                    label: "Executar SQL [Fase 3]",
-                    shortcut: "",
+                    label: "Executar Instrução SQL",
+                    shortcut: "Ctrl+Enter",
                     icon_name: IconName::Play,
-                    kind: MenuEntryAction::FutureFeature {
-                        phase: "Fase 3",
-                        name: "Executar SQL",
-                    },
+                    kind: MenuEntryAction::Command(PaletteCommand::RunCurrentStatement),
+                },
+                MenuEntry {
+                    label: "Executar Script Completo",
+                    shortcut: "Ctrl+Shift+Enter",
+                    icon_name: IconName::Play,
+                    kind: MenuEntryAction::Command(PaletteCommand::RunFullScript),
+                },
+                MenuEntry {
+                    label: "Formatar SQL",
+                    shortcut: "Ctrl+Shift+F",
+                    icon_name: IconName::Magic,
+                    kind: MenuEntryAction::Command(PaletteCommand::FormatSql),
                 },
                 MenuEntry {
                     label: "Editor de Estrutura DDL [Fase 5]",
@@ -906,6 +1464,12 @@ impl RootView {
                     shortcut: "",
                     icon_name: IconName::Table,
                     kind: MenuEntryAction::Command(PaletteCommand::ShowResults),
+                },
+                MenuEntry {
+                    label: "Ver Histórico (Query Manager)",
+                    shortcut: "",
+                    icon_name: IconName::History,
+                    kind: MenuEntryAction::Command(PaletteCommand::ShowHistory),
                 },
                 MenuEntry {
                     label: "Ver Logs",
@@ -1003,7 +1567,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(palette.text_secondary)
-                            .child("RustDBeaver · Fase 2"),
+                            .child("RustDBeaver · Fase 3"),
                     ),
             )
     }
@@ -1074,6 +1638,31 @@ impl RootView {
                                     .text_xs()
                                     .text_color(palette.text_primary)
                                     .child("Novo SQL"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("tb-run-sql")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .hover(|h| h.border_color(palette.success))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.execute_command(PaletteCommand::RunCurrentStatement, cx);
+                            }))
+                            .child(icon(IconName::Play, 13.0, palette.success))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .child("Executar"),
                             ),
                     )
                     .child(
@@ -1310,7 +1899,6 @@ impl RootView {
                             ),
                     ),
             )
-            // Barra de busca e filtro de favoritos
             .child(
                 div()
                     .px_2()
@@ -1340,6 +1928,7 @@ impl RootView {
                             .gap_1()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.filter_focused = true;
+                                this.editor_focused = false;
                                 cx.notify();
                             }))
                             .child(icon(IconName::Search, 12.0, palette.text_secondary))
@@ -1399,7 +1988,6 @@ impl RootView {
                             )),
                     ),
             )
-            // Lista de conexões + árvore lazy
             .child(
                 div()
                     .id("sidebar-scroll")
@@ -1558,7 +2146,9 @@ impl RootView {
                                             )
                                             .child(
                                                 div()
-                                                    .id(SharedString::from(format!("conn-toggle-{id}")))
+                                                    .id(SharedString::from(format!(
+                                                        "conn-toggle-{id}"
+                                                    )))
                                                     .p(px(2.0))
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
@@ -1658,11 +2248,9 @@ impl RootView {
                                         .border_color(palette.border)
                                         .flex()
                                         .flex_col()
-                                        .children(
-                                            roots
-                                                .iter()
-                                                .map(|n| self.render_metadata_node(n, 0, palette, cx)),
-                                        ),
+                                        .children(roots.iter().map(|n| {
+                                            self.render_metadata_node(n, 0, palette, cx)
+                                        })),
                                 )
                             })
                     })),
@@ -1712,7 +2300,12 @@ impl RootView {
                     .h_full()
                     .children(self.state.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.state.active_tab;
-                        let title = tab.title().to_string();
+                        let title = match tab {
+                            WorkspaceTab::SqlEditor { title, dirty: true, .. } => {
+                                format!("{title} *")
+                            }
+                            other => other.title().to_string(),
+                        };
                         let tab_icon = match tab {
                             WorkspaceTab::Welcome => IconName::Database,
                             WorkspaceTab::SqlEditor { .. } => IconName::FileCode,
@@ -1735,6 +2328,11 @@ impl RootView {
                             .when(!is_active, |s| s.hover(|h| h.bg(palette.surface_elevated)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.select_tab(idx);
+                                this.editor_focused = matches!(
+                                    this.state.active_tab_ref(),
+                                    Some(WorkspaceTab::SqlEditor { .. })
+                                );
+                                this.autocomplete_items.clear();
                                 cx.notify();
                             }))
                             .child(icon(
@@ -1765,6 +2363,7 @@ impl RootView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.state.close_tab(idx);
+                                        this.autocomplete_items.clear();
                                         cx.notify();
                                     }))
                                     .child(icon(IconName::Close, 12.0, palette.text_secondary)),
@@ -1790,96 +2389,460 @@ impl RootView {
         &self,
         palette: &ThemePalette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         match self.state.active_tab_ref() {
-            Some(WorkspaceTab::SqlEditor { title, .. }) => div()
-                .flex_1()
-                .w_full()
-                .bg(palette.background)
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(palette.border)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon(IconName::FileCode, 15.0, palette.primary))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(palette.text_primary)
-                                        .child(title.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("sql-run-placeholder")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(palette.border)
-                                .bg(palette.surface_elevated)
-                                .cursor_pointer()
-                                .hover(|h| h.border_color(palette.primary))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.notify_future_feature(
-                                        "Fase 3",
-                                        "Execução de consultas SQL",
-                                        cx,
-                                    );
-                                }))
-                                .child(icon(IconName::Play, 13.0, palette.primary))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.text_secondary)
-                                        .child("Executar [Fase 3]"),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .p_4()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(palette.border)
-                        .bg(palette.surface)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(palette.text_primary)
-                                .child("Aba SQL pronta para o editor nativo"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.text_secondary)
-                                .child(
-                                    "O editor de texto real com syntax highlighting, autocomplete, execução assíncrona e histórico de queries será implementado na Fase 3.",
-                                ),
-                        ),
+            Some(WorkspaceTab::SqlEditor {
+                content,
+                cursor_line,
+                cursor_col,
+                running,
+                ..
+            }) => self
+                .render_sql_editor(
+                    content.clone(),
+                    *cursor_line,
+                    *cursor_col,
+                    *running,
+                    palette,
+                    cx,
                 )
                 .into_any_element(),
             _ => self.render_welcome_content(palette, cx).into_any_element(),
         }
+    }
+
+    fn render_sql_editor(
+        &self,
+        content: String,
+        cursor_line: usize,
+        cursor_col: usize,
+        running: bool,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_conn_label = self
+            .active_sql_connection_id()
+            .and_then(|id| self.state.connections.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Sem conexão ativa".to_string());
+
+        let lines: Vec<String> = content.split('\n').map(ToOwned::to_owned).collect();
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .bg(palette.background)
+            .flex()
+            .flex_col()
+            // Barra de ferramentas do SQL Editor
+            .child(
+                div()
+                    .h(px(34.0))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .bg(palette.surface)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("sql-run-stmt")
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(palette.primary)
+                                    .hover(|h| h.bg(palette.primary_hover))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_sql(false, cx);
+                                    }))
+                                    .child(icon(IconName::Play, 12.0, palette.text_on_primary))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_on_primary)
+                                            .child(if running {
+                                                "Executando..."
+                                            } else {
+                                                "Executar"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("sql-run-script")
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface_elevated)
+                                    .hover(|h| h.border_color(palette.primary))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_sql(true, cx);
+                                    }))
+                                    .child(icon(IconName::Play, 12.0, palette.success))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child("Script"),
+                                    ),
+                            )
+                            .when(running, |s| {
+                                s.child(
+                                    div()
+                                        .id("sql-cancel")
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .border_1()
+                                        .border_color(palette.error)
+                                        .bg(palette.surface_elevated)
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_active_query(cx);
+                                        }))
+                                        .child(icon(IconName::Stop, 12.0, palette.error))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(palette.error)
+                                                .child("Cancelar"),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("sql-format")
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface_elevated)
+                                    .hover(|h| h.border_color(palette.primary))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.format_active_sql(cx);
+                                    }))
+                                    .child(icon(IconName::Magic, 12.0, palette.primary))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child("Formatar"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("sql-autocomplete")
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface_elevated)
+                                    .hover(|h| h.border_color(palette.primary))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editor_focused = true;
+                                        this.trigger_autocomplete(cx);
+                                    }))
+                                    .child("Sugestões (Ctrl+Space)"),
+                            )
+                            .child(
+                                div()
+                                    .id("sql-save")
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface_elevated)
+                                    .hover(|h| h.border_color(palette.primary))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_active_sql_script(cx);
+                                    }))
+                                    .child(icon(IconName::Save, 12.0, palette.text_secondary))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child("Salvar"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("Ln {}, Col {}", cursor_line + 1, cursor_col + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(palette.surface_elevated)
+                                    .child(icon(
+                                        IconName::Database,
+                                        12.0,
+                                        if self.active_sql_connection_id().is_some() {
+                                            palette.success
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_color(palette.text_primary)
+                                            .child(active_conn_label),
+                                    ),
+                            ),
+                    ),
+            )
+            // Área editável com numeração de linhas e syntax highlighting
+            .child(
+                div()
+                    .id("sql-editor-area")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p_3()
+                    .overflow_y_scroll()
+                    .cursor_text()
+                    .border_1()
+                    .border_color(if self.editor_focused {
+                        palette.primary_tint(0.5).into()
+                    } else {
+                        palette.background
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_focused = true;
+                        this.filter_focused = false;
+                        this.open_menu = None;
+                        cx.notify();
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(content.is_empty() && !self.editor_focused, |s| {
+                        s.child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_secondary)
+                                .child(
+                                    "Clique aqui para digitar SQL · Ctrl+Enter executa · Ctrl+Shift+F formata · Ctrl+Space sugestões",
+                                ),
+                        )
+                    })
+                    .children(lines.into_iter().enumerate().map(|(line_idx, line_text)| {
+                        let is_current_line = line_idx == cursor_line;
+                        let tokens = tokenize_line(&line_text, SqlDialect::PostgreSql);
+                        let line_with_cursor = if is_current_line && self.editor_focused {
+                            let chars: Vec<char> = line_text.chars().collect();
+                            let split = cursor_col.min(chars.len());
+                            let before: String = chars[..split].iter().collect();
+                            let after: String = chars[split..].iter().collect();
+                            Some((before, after))
+                        } else {
+                            None
+                        };
+
+                        div()
+                            .id(SharedString::from(format!("sql-ln-{line_idx}")))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_1()
+                            .rounded(px(3.0))
+                            .when(is_current_line && self.editor_focused, |s| {
+                                s.bg(palette.surface)
+                            })
+                            .cursor_text()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.editor_focused = true;
+                                this.filter_focused = false;
+                                if let Some(WorkspaceTab::SqlEditor {
+                                    content,
+                                    cursor_line,
+                                    cursor_col,
+                                    ..
+                                }) = this.state.tabs.get_mut(this.state.active_tab)
+                                {
+                                    *cursor_line = line_idx;
+                                    *cursor_col = content
+                                        .split('\n')
+                                        .nth(line_idx)
+                                        .map(|l| l.chars().count())
+                                        .unwrap_or(0);
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(if is_current_line {
+                                        palette.primary
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .child(format!("{:>3}", line_idx + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .text_sm()
+                                    .min_h(px(18.0))
+                                    .child(match line_with_cursor {
+                                        Some((before, after)) => div()
+                                            .flex()
+                                            .items_center()
+                                            .children(
+                                                tokenize_line(&before, SqlDialect::PostgreSql)
+                                                    .into_iter()
+                                                    .map(|tok| {
+                                                        div()
+                                                            .text_color(Self::token_color(
+                                                                tok.kind, palette,
+                                                            ))
+                                                            .child(tok.text)
+                                                    }),
+                                            )
+                                            .child(div().w(px(2.0)).h(px(15.0)).bg(palette.primary))
+                                            .children(
+                                                tokenize_line(&after, SqlDialect::PostgreSql)
+                                                    .into_iter()
+                                                    .map(|tok| {
+                                                        div()
+                                                            .text_color(Self::token_color(
+                                                                tok.kind, palette,
+                                                            ))
+                                                            .child(tok.text)
+                                                    }),
+                                            )
+                                            .into_any_element(),
+                                        None => div()
+                                            .flex()
+                                            .items_center()
+                                            .children(tokens.into_iter().map(|tok| {
+                                                div()
+                                                    .text_color(Self::token_color(tok.kind, palette))
+                                                    .child(tok.text)
+                                            }))
+                                            .into_any_element(),
+                                    }),
+                            )
+                    })),
+            )
+            // Popup de autocomplete
+            .when(!self.autocomplete_items.is_empty(), |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .top(px(76.0))
+                        .left(px(52.0))
+                        .w(px(300.0))
+                        .max_h(px(220.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(palette.primary)
+                        .bg(palette.surface_elevated)
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(
+                            self.autocomplete_items
+                                .iter()
+                                .enumerate()
+                                .take(8)
+                                .map(|(idx, item)| {
+                                    let selected = idx == self.autocomplete_selected;
+                                    div()
+                                        .id(SharedString::from(format!("ac-{idx}")))
+                                        .px_2()
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .when(selected, |d| d.bg(palette.primary_tint(0.22)))
+                                        .hover(|h| h.bg(palette.primary_tint(0.16)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.accept_autocomplete(idx, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(palette.primary)
+                                                        .child(item.kind.label()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(palette.text_primary)
+                                                        .child(item.label.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(palette.text_secondary)
+                                                .child(item.detail.clone()),
+                                        )
+                                }),
+                        ),
+                )
+            })
     }
 
     fn render_welcome_content(
@@ -1891,11 +2854,15 @@ impl RootView {
             ("Ctrl+Shift+P", "Abrir Command Palette"),
             ("Ctrl+T", "Nova aba SQL"),
             ("Ctrl+W", "Fechar aba ativa"),
+            ("Ctrl+Enter", "Executar instrução SQL atual"),
+            ("Ctrl+Shift+Enter", "Executar script SQL completo"),
+            ("Ctrl+Shift+F", "Formatar SQL"),
+            ("Ctrl+/", "Comentar/descomentar linha SQL"),
+            ("Ctrl+Space", "Autocomplete SQL"),
+            ("Ctrl+S", "Salvar script SQL"),
             ("Ctrl+B", "Alternar Database Navigator"),
             ("Ctrl+J", "Alternar Painel Inferior"),
             ("Ctrl+Shift+T", "Alternar Tema Claro/Escuro"),
-            ("Esc", "Fechar menu, modal ou Command Palette"),
-            ("Ctrl+Q", "Encerrar aplicação"),
         ];
 
         div()
@@ -1935,17 +2902,17 @@ impl RootView {
                                 div()
                                     .text_lg()
                                     .text_color(palette.text_primary)
-                                    .child("RustDBeaver — Conexões e PostgreSQL (Fase 2)"),
+                                    .child("RustDBeaver — SQL Editor & Query Manager (Fase 3)"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_secondary)
                                     .child(format!(
-                                        "{} conexão(ões) salva(s) · {} ativa(s) · {} driver(s) registrado(s)",
+                                        "{} conexão(ões) · {} ativa(s) · {} consulta(s) no histórico",
                                         self.state.connections.len(),
                                         self.state.connected_ids.len(),
-                                        self.state.drivers.len(),
+                                        self.state.query_history.len(),
                                     )),
                             ),
                     ),
@@ -2008,40 +2975,9 @@ impl RootView {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.execute_command(PaletteCommand::NewSqlTab, cx);
                                             }))
-                                            .child("Abrir aba SQL"),
+                                            .child("Abrir Editor SQL"),
                                     ),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .p_4()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.surface)
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.primary)
-                                    .child("DRIVERS REGISTRADOS"),
-                            )
-                            .children(self.state.drivers.iter().map(|d| {
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_primary)
-                                    .child(format!(
-                                        "{} ({}) — {}",
-                                        d.display_name,
-                                        d.default_port
-                                            .map(|p| format!("porta {p}"))
-                                            .unwrap_or_else(|| "local".into()),
-                                        d.capabilities.enabled_labels().join(", ")
-                                    ))
-                            })),
                     ),
             )
             .child(
@@ -2114,6 +3050,131 @@ impl RootView {
             )
     }
 
+    fn render_results_view(
+        &self,
+        result: Option<&QueryResultSet>,
+        palette: &ThemePalette,
+    ) -> AnyElement {
+        let Some(res) = result else {
+            return div()
+                .text_xs()
+                .text_color(palette.text_secondary)
+                .child("Nenhum resultado na aba ativa. Execute uma consulta SQL com Ctrl+Enter.")
+                .into_any_element();
+        };
+
+        if res.columns.is_empty() {
+            return div()
+                .text_xs()
+                .text_color(palette.success)
+                .child(format!(
+                    "Comando executado com sucesso em {} ms · {} linha(s) afetada(s).",
+                    res.elapsed_ms,
+                    res.rows_affected.unwrap_or(0)
+                ))
+                .into_any_element();
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.primary)
+                    .child(format!(
+                        "{} linha(s) · {} ms{}",
+                        res.rows.len(),
+                        res.elapsed_ms,
+                        if res.truncated { " (truncado)" } else { "" }
+                    )),
+            )
+            .child(
+                div()
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded(px(4.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(26.0))
+                            .bg(palette.surface_elevated)
+                            .border_b_1()
+                            .border_color(palette.border)
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(38.0))
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child("#"),
+                            )
+                            .children(res.columns.iter().map(|col| {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(110.0))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.primary)
+                                            .child(col.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .child(col.type_name.clone()),
+                                    )
+                            })),
+                    )
+                    .children(res.rows.iter().enumerate().map(|(r_idx, row)| {
+                        div()
+                            .min_h(px(24.0))
+                            .border_b_1()
+                            .border_color(palette.surface_elevated)
+                            .bg(if r_idx % 2 == 1 {
+                                palette.background
+                            } else {
+                                palette.surface
+                            })
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(38.0))
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("{}", r_idx + 1)),
+                            )
+                            .children(row.iter().map(|cell| {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(110.0))
+                                    .px_2()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(if cell.is_null() {
+                                        palette.warning
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .child(cell.display_text())
+                            }))
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_bottom_panel(
         &self,
         palette: &ThemePalette,
@@ -2125,7 +3186,12 @@ impl RootView {
             (BottomPanelTab::Results, IconName::Table),
             (BottomPanelTab::Logs, IconName::TerminalBox),
             (BottomPanelTab::Messages, IconName::Message),
+            (BottomPanelTab::History, IconName::History),
         ];
+        let active_result = match self.state.active_tab_ref() {
+            Some(WorkspaceTab::SqlEditor { last_result, .. }) => last_result.as_ref(),
+            _ => None,
+        };
 
         div()
             .h(px(height))
@@ -2223,6 +3289,36 @@ impl RootView {
                                         ),
                                 )
                             })
+                            .when(active_tab == BottomPanelTab::History, |s| {
+                                s.child(
+                                    div()
+                                        .id("bp-clear-history")
+                                        .px_2()
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .hover(|h| h.bg(palette.surface_elevated))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.clear_query_history();
+                                            this.persist_history();
+                                            cx.notify();
+                                        }))
+                                        .child(icon(
+                                            IconName::DeleteBin,
+                                            12.0,
+                                            palette.text_secondary,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(palette.text_secondary)
+                                                .child("Limpar"),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("bp-close")
@@ -2247,18 +3343,132 @@ impl RootView {
                     .flex_col()
                     .gap_1()
                     .child(match active_tab {
-                        BottomPanelTab::Results => div()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child(
-                                "Nenhum resultado ainda. O Data Grid virtualizado e a execução SQL chegam nas Fases 3 e 4.",
-                            ),
-                        BottomPanelTab::Messages => div()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child(
-                                "Sem mensagens do servidor. Notices e mensagens SQL serão exibidos aqui na Fase 3.",
-                            ),
+                        BottomPanelTab::Results => {
+                            self.render_results_view(active_result, palette)
+                        }
+                        BottomPanelTab::Messages => {
+                            if self.state.messages.is_empty() {
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child("Sem mensagens do servidor ainda.")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(self.state.messages.iter().rev().map(|m| {
+                                        div()
+                                            .text_xs()
+                                            .text_color(if m.is_error {
+                                                palette.error
+                                            } else {
+                                                palette.text_primary
+                                            })
+                                            .child(format!("#{} · {}", m.sequence, m.text))
+                                    }))
+                                    .into_any_element()
+                            }
+                        }
+                        BottomPanelTab::History => {
+                            if self.state.query_history.is_empty() {
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child("Nenhuma consulta executada ainda.")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(self.state.query_history.iter().enumerate().map(
+                                        |(idx, entry)| {
+                                            let sql_copy = entry.sql.clone();
+                                            let conn_id = entry.connection_id;
+                                            let preview: String =
+                                                entry.sql.replace('\n', " ").chars().take(90).collect();
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .px_2()
+                                                .py(px(3.0))
+                                                .rounded(px(4.0))
+                                                .bg(palette.background)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .child(
+                                                            div()
+                                                                .text_color(if entry.success {
+                                                                    palette.success
+                                                                } else {
+                                                                    palette.error
+                                                                })
+                                                                .child(if entry.success {
+                                                                    "OK"
+                                                                } else {
+                                                                    "ERRO"
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(palette.primary)
+                                                                .child(entry.connection_name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(palette.text_secondary)
+                                                                .child(format!(
+                                                                    "{} ms · {} lin.",
+                                                                    entry.elapsed_ms,
+                                                                    entry.row_count
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(palette.text_primary)
+                                                                .truncate()
+                                                                .child(preview),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "hist-open-{idx}"
+                                                        )))
+                                                        .px_2()
+                                                        .py(px(2.0))
+                                                        .rounded(px(3.0))
+                                                        .border_1()
+                                                        .border_color(palette.border)
+                                                        .cursor_pointer()
+                                                        .hover(|h| h.border_color(palette.primary))
+                                                        .text_xs()
+                                                        .text_color(palette.text_primary)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.state.open_sql_tab_with_content(
+                                                                "Histórico.sql".into(),
+                                                                sql_copy.clone(),
+                                                                conn_id,
+                                                            );
+                                                            this.editor_focused = true;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("Abrir"),
+                                                )
+                                        },
+                                    ))
+                                    .into_any_element()
+                            }
+                        }
                         BottomPanelTab::Logs => div()
                             .flex()
                             .flex_col()
@@ -2294,7 +3504,8 @@ impl RootView {
                                             .text_color(palette.text_primary)
                                             .child(entry.message.clone()),
                                     )
-                            })),
+                            }))
+                            .into_any_element(),
                     }),
             )
     }
@@ -2385,7 +3596,7 @@ impl RootView {
                     .absolute()
                     .top(px(2.0))
                     .left(px(menu.offset_x()))
-                    .w(px(270.0))
+                    .w(px(285.0))
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(palette.border)
@@ -2467,6 +3678,30 @@ impl RootView {
             ),
             ("Nova aba SQL", "Ctrl+T", IconName::FileCode, PaletteCommand::NewSqlTab),
             (
+                "Executar Instrução SQL",
+                "Ctrl+Enter",
+                IconName::Play,
+                PaletteCommand::RunCurrentStatement,
+            ),
+            (
+                "Executar Script Completo",
+                "Ctrl+Shift+Enter",
+                IconName::Play,
+                PaletteCommand::RunFullScript,
+            ),
+            (
+                "Formatar SQL",
+                "Ctrl+Shift+F",
+                IconName::Magic,
+                PaletteCommand::FormatSql,
+            ),
+            (
+                "Salvar Script SQL",
+                "Ctrl+S",
+                IconName::Save,
+                PaletteCommand::SaveSqlScript,
+            ),
+            (
                 "Fechar aba ativa",
                 "Ctrl+W",
                 IconName::Close,
@@ -2497,22 +3732,16 @@ impl RootView {
                 PaletteCommand::ShowResults,
             ),
             (
+                "Mostrar Histórico (Query Manager)",
+                "",
+                IconName::History,
+                PaletteCommand::ShowHistory,
+            ),
+            (
                 "Mostrar aba Logs",
                 "",
                 IconName::TerminalBox,
                 PaletteCommand::ShowLogs,
-            ),
-            (
-                "Mostrar aba Mensagens",
-                "",
-                IconName::Message,
-                PaletteCommand::ShowMessages,
-            ),
-            (
-                "Limpar Logs da sessão",
-                "",
-                IconName::DeleteBin,
-                PaletteCommand::ClearLogs,
             ),
             (
                 "Encerrar RustDBeaver",
@@ -2773,7 +4002,6 @@ impl RootView {
                                             }),
                                     )
                             }))
-                            // Seletor SSL/TLS
                             .child(
                                 div()
                                     .pt_1()
@@ -2839,7 +4067,6 @@ impl RootView {
                                         ),
                                     ),
                             )
-                            // Toggle favorito
                             .child(
                                 div()
                                     .pt_1()
@@ -3024,6 +4251,7 @@ impl Render for RootView {
                 this.command_palette_open = false;
                 this.connection_dialog = None;
                 this.filter_focused = false;
+                this.autocomplete_items.clear();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
@@ -3043,6 +4271,24 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, _: &ClearLogs, _, cx| {
                 this.execute_command(PaletteCommand::ClearLogs, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunCurrentStatement, _, cx| {
+                this.run_sql(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunFullScript, _, cx| {
+                this.run_sql(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FormatSql, _, cx| {
+                this.format_active_sql(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleComment, _, cx| {
+                this.toggle_comment_active_line(cx);
+            }))
+            .on_action(cx.listener(|this, _: &TriggerAutocomplete, _, cx| {
+                this.trigger_autocomplete(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveSqlScript, _, cx| {
+                this.save_active_sql_script(cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.execute_command(PaletteCommand::Quit, cx);

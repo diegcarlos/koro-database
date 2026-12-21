@@ -74,14 +74,14 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| Editor de texto real multi-abas com numeração de linhas | SQL Editor | Alta | Todos | NOT_STARTED | `SQLEditor` | — | Apenas aba placeholder estruturada na Fase 1 |
-| Syntax highlighting por dialeto | SQL Editor | Alta | Todos | NOT_STARTED | `SQLSyntaxManager` | — | Enum `SqlDialect` criado em `crates/sql` |
-| Autocomplete / IntelliSense (tabelas, colunas, funções) | SQL Editor | Alta | Todos | NOT_STARTED | `SQLCompletionProcessor` | — | Planejado para Fase 3 |
-| Execução de instrução atual, script e cancelamento | SQL Editor | Alta | Todos | NOT_STARTED | Execute SQL / Stop | — | Requer runtime Tokio + driver PG |
-| Busca/substituição, comentários, formatação SQL | SQL Editor | Média | Todos | NOT_STARTED | SQL Formatter | — | Planejado para Fase 3 |
-| Abrir/salvar `.sql`, parâmetros, templates, snippets | SQL Editor | Média | Todos | NOT_STARTED | Script Manager | — | Planejado para Fase 3 |
-| Code folding, bracket matching, auto-indent | SQL Editor | Baixa | Todos | NOT_STARTED | Eclipse TextEditor | — | Planejado para Fase 3 |
-| Query Manager / histórico persistido | Query Manager | Alta | Todos | NOT_STARTED | `QueryManagerView` | — | Planejado para Fase 3 |
+| Editor de texto real multi-abas com numeração de linhas | SQL Editor | Alta | Todos | IMPLEMENTED | `SQLEditor` | Cursor, indent e edição implementados | Suporta setas, Home/End, Enter auto-indent, Tab, Backspace, Delete |
+| Syntax highlighting por dialeto | SQL Editor | Alta | PostgreSQL e outros | TESTED | `SQLSyntaxManager` | `lexer_classifies_sql_tokens_correctly` | Keywords, tipos, funções, strings, números e comentários |
+| Autocomplete / IntelliSense (tabelas, colunas, funções) | SQL Editor | Alta | Todos | TESTED | `SQLCompletionProcessor` | `autocomplete_prioritizes_catalog_and_matches_keywords` | Popup com `Ctrl+Space` alimentado pelo catálogo carregado na árvore |
+| Execução de instrução atual, script e cancelamento | SQL Editor | Alta | PostgreSQL | IMPLEMENTED | Execute SQL / Stop | `splitter_*` + `statement_at_offset_*` + integração PG `#[ignore]` | Execução assíncrona via `AsyncBridge` (`Ctrl+Enter`, `Ctrl+Shift+Enter`) |
+| Comentários (`Ctrl+/`) e formatação SQL (`Ctrl+Shift+F`) | SQL Editor | Média | Todos | TESTED | SQL Formatter | `formatter_*` + `toggle_line_comment_*` | Busca/substituição inline ainda pendente |
+| Salvar `.sql` (`Ctrl+S`) | SQL Editor | Média | Todos | TESTED | Script Manager | `history_store_and_script_io_roundtrip` | Salva em `<config>/rust-dbeaver/scripts/`; abrir arquivo, templates e snippets pendentes |
+| Code folding, bracket matching, múltiplos cursores | SQL Editor | Baixa | Todos | NOT_STARTED | Eclipse TextEditor | — | Planejado para evolução posterior do editor |
+| Query Manager / histórico persistido | Query Manager | Alta | Todos | TESTED | `QueryManagerView` | `app_state_records_query_history_and_messages` + `history_store_*` | Aba `Histórico` com status, ms, linhas, conexão, reabrir e limpar |
 
 ---
 

@@ -1,12 +1,16 @@
 //! Camada de persistência local do RustDBeaver.
 
 pub mod connections_store;
+pub mod history_store;
 pub mod paths;
+pub mod script_io;
 pub mod secret_store;
 pub mod settings_store;
 
 pub use connections_store::{ConnectionsStore, JsonConnectionsStore};
+pub use history_store::{HistoryStore, JsonHistoryStore};
 pub use paths::AppPaths;
+pub use script_io::{load_sql_script, save_sql_script};
 pub use secret_store::LocalSecretStore;
 pub use settings_store::{JsonSettingsStore, SettingsStore};
 
@@ -15,8 +19,8 @@ mod tests {
     use std::fs;
 
     use rust_dbeaver_core::{
-        AppSettings, BottomPanelTab, ConnectionProfile, ConnectionsConfig, SIDEBAR_WIDTH_MAX,
-        SecretStore, ThemeMode,
+        AppSettings, BottomPanelTab, ConnectionProfile, ConnectionsConfig, QueryHistoryConfig,
+        QueryHistoryEntry, SIDEBAR_WIDTH_MAX, SecretStore, ThemeMode,
     };
     use uuid::Uuid;
 
@@ -126,5 +130,35 @@ mod tests {
 
         store.delete_password(id).unwrap();
         assert_eq!(store.get_password(id).unwrap(), None);
+    }
+
+    #[test]
+    fn history_store_and_script_io_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let hist_store = JsonHistoryStore::new(&paths);
+
+        let config = QueryHistoryConfig {
+            entries: vec![QueryHistoryEntry {
+                id: Uuid::new_v4(),
+                connection_id: None,
+                connection_name: "Local".into(),
+                sql: "SELECT 1;".into(),
+                timestamp_unix: 1_700_000_000,
+                elapsed_ms: 4,
+                row_count: 1,
+                success: true,
+                error: None,
+            }],
+        };
+
+        hist_store.save(&config).unwrap();
+        let loaded = hist_store.load().unwrap();
+        assert_eq!(loaded, config);
+
+        let script_path = paths.scripts_dir().join("teste.sql");
+        save_sql_script(&script_path, "SELECT now();").unwrap();
+        let script_text = load_sql_script(&script_path).unwrap();
+        assert_eq!(script_text, "SELECT now();");
     }
 }

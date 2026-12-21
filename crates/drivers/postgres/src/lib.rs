@@ -13,12 +13,13 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use rust_dbeaver_core::{
-    ConnectionProfile, ConnectionTestResult, CoreError, DatabaseCapabilities, DatabaseDriver,
-    DatabaseSession, DriverKind, MetadataNode, MetadataPath,
+    CellValue, ColumnInfo, ConnectionProfile, ConnectionTestResult, CoreError,
+    DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, MetadataNode, MetadataPath,
+    QueryResultSet,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 use uuid::Uuid;
 
 use crate::connection::{map_pg_error, open_pg_client};
@@ -112,6 +113,84 @@ impl DatabaseSession for PostgresSession {
             }
             MetadataPath::Leaf => Ok(Vec::new()),
         }
+    }
+
+    async fn execute_query(&self, sql: &str, max_rows: usize) -> Result<QueryResultSet, CoreError> {
+        let started = Instant::now();
+        let col_types: Vec<(String, String)> = match self.primary_client.prepare(sql).await {
+            Ok(stmt) => stmt
+                .columns()
+                .iter()
+                .map(|c| (c.name().to_string(), c.type_().name().to_string()))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+
+        let messages = self
+            .primary_client
+            .simple_query(sql)
+            .await
+            .map_err(map_pg_error)?;
+
+        let mut columns: Vec<ColumnInfo> = Vec::new();
+        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+        let mut rows_affected: Option<u64> = None;
+        let mut truncated = false;
+
+        for msg in messages {
+            match msg {
+                SimpleQueryMessage::Row(row) => {
+                    if columns.is_empty() {
+                        columns = (0..row.len())
+                            .map(|idx| {
+                                let col_name = row.columns()[idx].name().to_string();
+                                let type_name = col_types
+                                    .get(idx)
+                                    .map(|(_, t)| t.clone())
+                                    .unwrap_or_else(|| "text".to_string());
+                                ColumnInfo {
+                                    name: col_name,
+                                    type_name,
+                                }
+                            })
+                            .collect();
+                    }
+                    if rows.len() >= max_rows {
+                        truncated = true;
+                        continue;
+                    }
+                    let values = (0..row.len())
+                        .map(|idx| match row.get(idx) {
+                            Some(val) => CellValue::Text(val.to_string()),
+                            None => CellValue::Null,
+                        })
+                        .collect();
+                    rows.push(values);
+                }
+                SimpleQueryMessage::CommandComplete(count) => {
+                    rows_affected = Some(count);
+                }
+                _ => {}
+            }
+        }
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(QueryResultSet {
+            statement: sql.to_string(),
+            columns,
+            rows,
+            rows_affected,
+            elapsed_ms,
+            truncated,
+        })
+    }
+
+    async fn cancel_running(&self) -> Result<(), CoreError> {
+        self.primary_client
+            .cancel_token()
+            .cancel_query(NoTls)
+            .await
+            .map_err(map_pg_error)
     }
 
     async fn close(&self) -> Result<(), CoreError> {
@@ -325,6 +404,18 @@ mod tests {
         assert!(table_children
             .iter()
             .any(|n| n.kind == MetadataNodeKind::PrimaryKey));
+
+        let res = session
+            .execute_query("SELECT 1 AS ok, 'rust' AS lang", 100)
+            .await
+            .expect("execute_query deve funcionar");
+        assert_eq!(res.columns.len(), 2);
+        assert_eq!(res.rows.len(), 1);
+        assert_eq!(res.rows[0][0].display_text(), "1");
+        assert_eq!(res.rows[0][1].display_text(), "rust");
+
+        let syntax_err = session.execute_query("SELEC * FROM", 10).await;
+        assert!(syntax_err.is_err());
 
         session.close().await.expect("close deve funcionar");
     }

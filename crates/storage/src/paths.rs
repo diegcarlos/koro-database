@@ -39,4 +39,14 @@ impl AppPaths {
     pub fn secrets_file(&self) -> PathBuf {
         self.config_dir.join("secrets.json")
     }
+
+    /// Caminho completo do histórico persistido do Query Manager.
+    pub fn history_file(&self) -> PathBuf {
+        self.config_dir.join("query_history.json")
+    }
+
+    /// Diretório padrão para salvamento de scripts `.sql`.
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.config_dir.join("scripts")
+    }
 }

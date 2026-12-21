@@ -3,6 +3,7 @@ mod app_view;
 mod assets;
 mod bridge;
 mod connection_dialog;
+mod sql_editor;
 mod theme;
 
 use std::sync::Arc;
@@ -11,11 +12,13 @@ use gpui::{
     App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
     size,
 };
-use rust_dbeaver_core::{AppSettings, AppState, ConnectionsConfig, DriverRegistry, SecretStore};
+use rust_dbeaver_core::{
+    AppSettings, AppState, ConnectionsConfig, DriverRegistry, QueryHistoryConfig, SecretStore,
+};
 use rust_dbeaver_postgres::PostgresDriver;
 use rust_dbeaver_storage::{
-    AppPaths, ConnectionsStore, JsonConnectionsStore, JsonSettingsStore, LocalSecretStore,
-    SettingsStore,
+    AppPaths, ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore,
+    JsonSettingsStore, LocalSecretStore, SettingsStore,
 };
 
 use crate::actions::register_keybindings;
@@ -26,8 +29,10 @@ use crate::bridge::AsyncBridge;
 /// Ponto de entrada da aplicação desktop RustDBeaver em GPUI.
 fn main() {
     let paths = AppPaths::default_xdg();
+    let scripts_dir = paths.scripts_dir();
     let settings_store = JsonSettingsStore::new(&paths);
     let connections_store = JsonConnectionsStore::new(&paths);
+    let history_store = JsonHistoryStore::new(&paths);
     let secret_store: Arc<dyn SecretStore> = Arc::new(LocalSecretStore::new(&paths));
 
     let mut warnings = Vec::new();
@@ -45,15 +50,19 @@ fn main() {
             ConnectionsConfig::default()
         }
     };
+    let history_config = match history_store.load() {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            warnings.push(err.to_string());
+            QueryHistoryConfig::default()
+        }
+    };
 
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(PostgresDriver));
     let drivers = registry.list();
-    let bridge = Arc::new(AsyncBridge::new(
-        Arc::new(registry),
-        Arc::clone(&secret_store),
-    ));
-    let state = AppState::new(settings, drivers, connections_config);
+    let bridge = Arc::new(AsyncBridge::new(Arc::new(registry), Arc::clone(&secret_store)));
+    let state = AppState::new(settings, drivers, connections_config, history_config);
 
     gpui_platform::application()
         .with_assets(RemixAssets)
@@ -82,6 +91,8 @@ fn main() {
                             state,
                             settings_store,
                             connections_store,
+                            history_store,
+                            scripts_dir,
                             secret_store,
                             bridge,
                             warnings,

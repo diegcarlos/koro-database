@@ -9,24 +9,33 @@ use crate::connection::{
 };
 use crate::driver::DriverDescriptor;
 use crate::metadata::MetadataNode;
+use crate::query::{QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet};
 use crate::settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN,
 };
 
 const MAX_CONNECTION_HISTORY: usize = 50;
+pub const MAX_QUERY_HISTORY: usize = 500;
 
 /// Aba aberta na área central do workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkspaceTab {
     /// Tela inicial de status, conexões, drivers registrados e atalhos.
     Welcome,
-    /// Aba de editor SQL (edição e execução reais serão conectadas na Fase 3).
+    /// Aba de editor SQL com conteúdo editável, vínculo opcional a conexão e último resultado.
     SqlEditor {
         id: Uuid,
         title: String,
         content: String,
         dirty: bool,
+        file_path: Option<String>,
+        connection_id: Option<Uuid>,
+        cursor_line: usize,
+        cursor_col: usize,
+        running: bool,
+        last_result: Option<QueryResultSet>,
+        last_error: Option<String>,
     },
 }
 
@@ -47,6 +56,7 @@ pub enum BottomPanelTab {
     #[default]
     Logs,
     Messages,
+    History,
 }
 
 impl BottomPanelTab {
@@ -56,6 +66,7 @@ impl BottomPanelTab {
             Self::Results => "Resultados",
             Self::Logs => "Logs",
             Self::Messages => "Mensagens",
+            Self::History => "Histórico",
         }
     }
 }
@@ -95,6 +106,8 @@ pub struct AppState {
     pub connections: Vec<ConnectionProfile>,
     pub folders: Vec<ConnectionFolder>,
     pub connection_history: Vec<ConnectionHistoryEntry>,
+    pub query_history: Vec<QueryHistoryEntry>,
+    pub messages: Vec<QueryMessage>,
     pub connected_ids: BTreeSet<Uuid>,
     pub connecting_ids: BTreeSet<Uuid>,
     pub server_versions: BTreeMap<Uuid, String>,
@@ -107,14 +120,16 @@ pub struct AppState {
     pub logs: Vec<LogEntry>,
     next_sql_number: usize,
     next_log_sequence: u64,
+    next_message_sequence: u64,
 }
 
 impl AppState {
-    /// Inicializa o estado com configurações, conexões e drivers registrados.
+    /// Inicializa o estado com configurações, conexões, histórico e drivers registrados.
     pub fn new(
         settings: AppSettings,
         drivers: Vec<DriverDescriptor>,
         connections_config: ConnectionsConfig,
+        query_history_config: QueryHistoryConfig,
     ) -> Self {
         let mut state = Self {
             settings: settings.sanitized(),
@@ -122,6 +137,8 @@ impl AppState {
             connections: connections_config.profiles,
             folders: connections_config.folders,
             connection_history: connections_config.history,
+            query_history: query_history_config.entries,
+            messages: Vec::new(),
             connected_ids: BTreeSet::new(),
             connecting_ids: BTreeSet::new(),
             server_versions: BTreeMap::new(),
@@ -134,14 +151,16 @@ impl AppState {
             logs: Vec::new(),
             next_sql_number: 1,
             next_log_sequence: 1,
+            next_message_sequence: 1,
         };
         let driver_count = state.drivers.len();
         let conn_count = state.connections.len();
+        let hist_count = state.query_history.len();
         state.push_log(
             LogLevel::Info,
             "core",
             format!(
-                "Aplicação iniciada com {driver_count} driver(s) e {conn_count} conexão(ões) salva(s)."
+                "Aplicação iniciada com {driver_count} driver(s), {conn_count} conexão(ões) e {hist_count} consulta(s) no histórico."
             ),
         );
         state
@@ -153,6 +172,13 @@ impl AppState {
             folders: self.folders.clone(),
             profiles: self.connections.clone(),
             history: self.connection_history.clone(),
+        }
+    }
+
+    /// Extrai a configuração serializável do histórico do Query Manager.
+    pub fn query_history_config(&self) -> QueryHistoryConfig {
+        QueryHistoryConfig {
+            entries: self.query_history.clone(),
         }
     }
 
@@ -258,10 +284,7 @@ impl AppState {
             .find(|c| c.id == id)
             .map(|c| c.name.clone())
             .unwrap_or_else(|| id.to_string());
-        let timestamp_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let timestamp_unix = now_unix();
         self.connection_history.insert(
             0,
             ConnectionHistoryEntry {
@@ -273,6 +296,60 @@ impl AppState {
             },
         );
         self.connection_history.truncate(MAX_CONNECTION_HISTORY);
+    }
+
+    /// Registra uma execução SQL no histórico persistido do Query Manager.
+    pub fn record_query_history(
+        &mut self,
+        connection_id: Option<Uuid>,
+        sql: String,
+        elapsed_ms: u64,
+        row_count: usize,
+        success: bool,
+        error: Option<String>,
+    ) {
+        let connection_name = connection_id
+            .and_then(|id| self.connections.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Sem conexão".to_string());
+
+        self.query_history.insert(
+            0,
+            QueryHistoryEntry {
+                id: Uuid::new_v4(),
+                connection_id,
+                connection_name,
+                sql,
+                timestamp_unix: now_unix(),
+                elapsed_ms,
+                row_count,
+                success,
+                error,
+            },
+        );
+        self.query_history.truncate(MAX_QUERY_HISTORY);
+    }
+
+    /// Limpa todo o histórico de consultas executadas.
+    pub fn clear_query_history(&mut self) {
+        self.query_history.clear();
+        self.push_log(LogLevel::Info, "history", "Histórico de queries limpo.");
+    }
+
+    /// Registra uma mensagem do servidor ou da execução SQL na aba Mensagens.
+    pub fn push_message(&mut self, is_error: bool, text: impl Into<String>) {
+        let sequence = self.next_message_sequence;
+        self.next_message_sequence += 1;
+        self.messages.push(QueryMessage {
+            sequence,
+            is_error,
+            text: text.into(),
+        });
+    }
+
+    /// Limpa a lista de mensagens exibidas no painel inferior.
+    pub fn clear_messages(&mut self) {
+        self.messages.clear();
     }
 
     /// Define os nós raiz (ex.: databases) carregados para uma conexão.
@@ -335,16 +412,33 @@ impl AppState {
         self.navigator_favorites_only = !self.navigator_favorites_only;
     }
 
-    /// Abre uma nova aba de editor SQL vazia e a define como ativa.
+    /// Abre uma nova aba de editor SQL vazia vinculada à conexão selecionada.
     pub fn open_sql_tab(&mut self) -> usize {
         let number = self.next_sql_number;
         self.next_sql_number += 1;
         let title = format!("Script-{number}.sql");
+        self.open_sql_tab_with_content(title, String::new(), self.selected_connection_id)
+    }
+
+    /// Abre uma aba de editor SQL preenchida com conteúdo e conexão opcional.
+    pub fn open_sql_tab_with_content(
+        &mut self,
+        title: String,
+        content: String,
+        connection_id: Option<Uuid>,
+    ) -> usize {
         self.tabs.push(WorkspaceTab::SqlEditor {
             id: Uuid::new_v4(),
             title: title.clone(),
-            content: String::new(),
+            content,
             dirty: false,
+            file_path: None,
+            connection_id,
+            cursor_line: 0,
+            cursor_col: 0,
+            running: false,
+            last_result: None,
+            last_error: None,
         });
         let new_index = self.tabs.len() - 1;
         self.active_tab = new_index;
@@ -449,4 +543,11 @@ impl AppState {
         self.logs.clear();
         self.push_log(LogLevel::Info, "logs", "Logs da sessão limpos.");
     }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
