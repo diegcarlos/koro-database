@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rust_dbeaver_core::{
     ConnectionProfile, ConnectionTestResult, CoreError, DatabaseSession, DriverRegistry,
-    MetadataNode, MetadataPath, QueryResultSet, SecretStore,
+    MetadataNode, MetadataPath, QueryResultSet, SecretStore, TablePageRequest, TablePageResult,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Mutex, oneshot};
@@ -159,6 +159,49 @@ impl AsyncBridge {
             let session = sessions.lock().await.get(&connection_id).cloned();
             let result = match session {
                 Some(s) => s.cancel_running().await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Busca uma página de dados de uma tabela ou view no runtime Tokio.
+    pub fn fetch_table_page(
+        &self,
+        connection_id: Uuid,
+        request: TablePageRequest,
+    ) -> oneshot::Receiver<Result<TablePageResult, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.fetch_table_page(&request).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Aplica alterações pendentes do Data Grid em uma única transação no servidor.
+    pub fn apply_table_changes(
+        &self,
+        connection_id: Uuid,
+        database: String,
+        statements: Vec<String>,
+    ) -> oneshot::Receiver<Result<u64, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.apply_table_changes(&database, &statements).await,
                 None => Err(CoreError::Connection("Conexão não está ativa.".into())),
             };
             let _ = tx.send(result);

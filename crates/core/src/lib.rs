@@ -9,6 +9,7 @@ pub mod capabilities;
 pub mod connection;
 pub mod driver;
 pub mod error;
+pub mod grid;
 pub mod metadata;
 pub mod query;
 pub mod security;
@@ -22,6 +23,11 @@ pub use connection::{
 };
 pub use driver::{DatabaseDriver, DatabaseSession, DriverDescriptor, DriverRegistry};
 pub use error::CoreError;
+pub use grid::{
+    PendingChanges, SortDirection, SortSpec, TablePageRequest, TablePageResult,
+    build_postgres_mutations, format_row_as_csv, format_row_as_sql_insert, format_sql_literal,
+    quote_pg_ident,
+};
 pub use metadata::{MetadataNode, MetadataNodeKind, MetadataPath};
 pub use query::{
     CellValue, ColumnInfo, QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet,
@@ -310,5 +316,52 @@ mod tests {
         assert_eq!(store.get_password(id).unwrap().as_deref(), Some("s3cr3t"));
         store.delete_password(id).unwrap();
         assert_eq!(store.get_password(id).unwrap(), None);
+    }
+
+    #[test]
+    fn grid_builds_mutations_and_rejects_updates_without_pk() {
+        let cols = vec![
+            ColumnInfo {
+                name: "id".into(),
+                type_name: "int4".into(),
+            },
+            ColumnInfo {
+                name: "name".into(),
+                type_name: "text".into(),
+            },
+        ];
+        let rows = vec![vec![CellValue::Text("1".into()), CellValue::Text("Ada".into())]];
+        let mut pending = PendingChanges::default();
+        pending.stage_cell_edit(0, 1, CellValue::Text("O'Connor".into()));
+        pending.stage_duplicate_row(vec![CellValue::Text("2".into()), CellValue::Null]);
+
+        let no_pk = build_postgres_mutations("public", "users", &cols, &[], &rows, &pending);
+        assert!(matches!(no_pk, Err(CoreError::Validation(_))));
+
+        let sqls =
+            build_postgres_mutations("public", "users", &cols, &["id".into()], &rows, &pending)
+                .expect("deve gerar mutações");
+        assert_eq!(sqls.len(), 2);
+        assert!(sqls[0].contains("UPDATE \"public\".\"users\" SET \"name\" = 'O''Connor'"));
+        assert!(sqls[0].contains("WHERE \"id\" = '1'"));
+        assert!(sqls[1].contains("INSERT INTO \"public\".\"users\""));
+
+        let csv = format_row_as_csv(&cols, &rows[0]);
+        assert_eq!(csv, "id,name\n1,Ada");
+
+        let insert_sql = format_row_as_sql_insert("public", "users", &cols, &rows[0]);
+        assert_eq!(
+            insert_sql,
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES ('1', 'Ada');"
+        );
+    }
+
+    #[test]
+    fn sort_spec_cycles_asc_desc_none() {
+        let s1 = SortSpec::toggle_for_column(None, "name").unwrap();
+        assert_eq!(s1.direction, SortDirection::Asc);
+        let s2 = SortSpec::toggle_for_column(Some(&s1), "name").unwrap();
+        assert_eq!(s2.direction, SortDirection::Desc);
+        assert!(SortSpec::toggle_for_column(Some(&s2), "name").is_none());
     }
 }

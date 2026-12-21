@@ -4339,6 +4339,7 @@ dependencies = [
  "rust_dbeaver_postgres",
  "rust_dbeaver_sql",
  "rust_dbeaver_storage",
+ "serde_json",
  "tokio",
  "uuid",
 ]

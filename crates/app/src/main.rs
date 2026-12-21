@@ -3,6 +3,7 @@ mod app_view;
 mod assets;
 mod bridge;
 mod connection_dialog;
+mod data_grid;
 mod sql_editor;
 mod theme;
 

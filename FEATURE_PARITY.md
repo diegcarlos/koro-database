@@ -89,12 +89,12 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| Grid virtualizado com paginação no banco | Data Grid | Alta | Todos | NOT_STARTED | `ResultSetViewer` | — | Requisito obrigatório Seção 11.4 |
-| Ordenação e filtros executados no banco | Data Grid | Alta | Todos | NOT_STARTED | ResultSet Filter/Sort | — | Planejado para Fase 4 |
-| Edição inline, insert, delete, duplicar e pending changes | Data Grid | Alta | Todos | NOT_STARTED | ResultSet Editing | — | Com controle transacional |
-| Copiar célula/linha/INSERT/CSV e exibição de NULL/tipos | Data Grid | Média | Todos | NOT_STARTED | Advanced Copy | — | Planejado para Fase 4 |
-| Redimensionar, reordenar, ocultar e fixar colunas | Data Grid | Média | Todos | NOT_STARTED | Grid Columns | — | Planejado para Fase 4 |
-| Visualizadores JSON, XML, binário e imagem | Data Grid | Baixa | Todos | NOT_STARTED | Value Panel | — | Planejado para Fase 4 |
+| Grid virtualizado com paginação no banco | Data Grid | Alta | PostgreSQL | IMPLEMENTED | `ResultSetViewer` | `uniform_list` + `LIMIT page_size+1 OFFSET` | Também aplicado nos resultados do SQL Editor |
+| Ordenação e filtros executados no banco | Data Grid | Alta | PostgreSQL | TESTED | ResultSet Filter/Sort | `sort_spec_cycles_asc_desc_none` | Cabeçalho clicável (`ASC`/`DESC`/`None`) + filtro `WHERE` |
+| Edição inline, insert, delete, duplicar e pending changes | Data Grid | Alta | PostgreSQL | TESTED | ResultSet Editing | `grid_builds_mutations_and_rejects_updates_without_pk` | Transação real (`BEGIN`/`COMMIT`/`ROLLBACK`); exige PK para UPDATE/DELETE |
+| Copiar célula/linha/INSERT/CSV e exibição de NULL/tipos | Data Grid | Média | Todos | TESTED | Advanced Copy | CSV e `INSERT` validados em `core` | Copiar via `ClipboardItem`; `NULL` destacado em amarelo |
+| Ocultar e exibir colunas | Data Grid | Média | Todos | IMPLEMENTED | Grid Columns | Compilado | Redimensionar, reordenar e fixar colunas pendentes |
+| Visualizadores JSON, XML, binário e imagem | Data Grid | Baixa | Todos | PARTIAL | Value Panel | Pretty-print JSON no inspetor | XML, binário e imagem dedicados pendentes |
 
 ---
 

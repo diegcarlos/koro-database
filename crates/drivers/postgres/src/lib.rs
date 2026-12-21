@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use rust_dbeaver_core::{
     CellValue, ColumnInfo, ConnectionProfile, ConnectionTestResult, CoreError,
     DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, MetadataNode, MetadataPath,
-    QueryResultSet,
+    QueryResultSet, TablePageRequest, TablePageResult, quote_pg_ident,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -52,6 +52,76 @@ impl PostgresSession {
             open_pg_client(&self.profile, self.password.as_deref(), Some(database)).await?;
         map.insert(database.to_string(), (Arc::clone(&client), handle));
         Ok(client)
+    }
+
+    async fn run_simple_query_on_client(
+        client: &Client,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<QueryResultSet, CoreError> {
+        let started = Instant::now();
+        let col_types: Vec<(String, String)> = match client.prepare(sql).await {
+            Ok(stmt) => stmt
+                .columns()
+                .iter()
+                .map(|c| (c.name().to_string(), c.type_().name().to_string()))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+
+        let messages = client.simple_query(sql).await.map_err(map_pg_error)?;
+
+        let mut columns: Vec<ColumnInfo> = Vec::new();
+        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+        let mut rows_affected: Option<u64> = None;
+        let mut truncated = false;
+
+        for msg in messages {
+            match msg {
+                SimpleQueryMessage::Row(row) => {
+                    if columns.is_empty() {
+                        columns = (0..row.len())
+                            .map(|idx| {
+                                let col_name = row.columns()[idx].name().to_string();
+                                let type_name = col_types
+                                    .get(idx)
+                                    .map(|(_, t)| t.clone())
+                                    .unwrap_or_else(|| "text".to_string());
+                                ColumnInfo {
+                                    name: col_name,
+                                    type_name,
+                                }
+                            })
+                            .collect();
+                    }
+                    if rows.len() >= max_rows {
+                        truncated = true;
+                        continue;
+                    }
+                    let values = (0..row.len())
+                        .map(|idx| match row.get(idx) {
+                            Some(val) => CellValue::Text(val.to_string()),
+                            None => CellValue::Null,
+                        })
+                        .collect();
+                    rows.push(values);
+                }
+                SimpleQueryMessage::CommandComplete(count) => {
+                    rows_affected = Some(count);
+                }
+                _ => {}
+            }
+        }
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(QueryResultSet {
+            statement: sql.to_string(),
+            columns,
+            rows,
+            rows_affected,
+            elapsed_ms,
+            truncated,
+        })
     }
 }
 
@@ -116,73 +186,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn execute_query(&self, sql: &str, max_rows: usize) -> Result<QueryResultSet, CoreError> {
-        let started = Instant::now();
-        let col_types: Vec<(String, String)> = match self.primary_client.prepare(sql).await {
-            Ok(stmt) => stmt
-                .columns()
-                .iter()
-                .map(|c| (c.name().to_string(), c.type_().name().to_string()))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-
-        let messages = self
-            .primary_client
-            .simple_query(sql)
-            .await
-            .map_err(map_pg_error)?;
-
-        let mut columns: Vec<ColumnInfo> = Vec::new();
-        let mut rows: Vec<Vec<CellValue>> = Vec::new();
-        let mut rows_affected: Option<u64> = None;
-        let mut truncated = false;
-
-        for msg in messages {
-            match msg {
-                SimpleQueryMessage::Row(row) => {
-                    if columns.is_empty() {
-                        columns = (0..row.len())
-                            .map(|idx| {
-                                let col_name = row.columns()[idx].name().to_string();
-                                let type_name = col_types
-                                    .get(idx)
-                                    .map(|(_, t)| t.clone())
-                                    .unwrap_or_else(|| "text".to_string());
-                                ColumnInfo {
-                                    name: col_name,
-                                    type_name,
-                                }
-                            })
-                            .collect();
-                    }
-                    if rows.len() >= max_rows {
-                        truncated = true;
-                        continue;
-                    }
-                    let values = (0..row.len())
-                        .map(|idx| match row.get(idx) {
-                            Some(val) => CellValue::Text(val.to_string()),
-                            None => CellValue::Null,
-                        })
-                        .collect();
-                    rows.push(values);
-                }
-                SimpleQueryMessage::CommandComplete(count) => {
-                    rows_affected = Some(count);
-                }
-                _ => {}
-            }
-        }
-
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        Ok(QueryResultSet {
-            statement: sql.to_string(),
-            columns,
-            rows,
-            rows_affected,
-            elapsed_ms,
-            truncated,
-        })
+        Self::run_simple_query_on_client(&self.primary_client, sql, max_rows).await
     }
 
     async fn cancel_running(&self) -> Result<(), CoreError> {
@@ -191,6 +195,75 @@ impl DatabaseSession for PostgresSession {
             .cancel_query(NoTls)
             .await
             .map_err(map_pg_error)
+    }
+
+    async fn fetch_table_page(
+        &self,
+        request: &TablePageRequest,
+    ) -> Result<TablePageResult, CoreError> {
+        let client = self.client_for_database(&request.database).await?;
+        let pk_columns =
+            metadata::fetch_primary_key_columns(&client, &request.schema, &request.table).await?;
+
+        let page_size = request.page_size.max(1);
+        let offset = request.page.saturating_mul(page_size);
+        let qualified = format!(
+            "{}.{}",
+            quote_pg_ident(&request.schema),
+            quote_pg_ident(&request.table)
+        );
+        let mut sql = format!("SELECT * FROM {qualified}");
+        let filter = request.filter_where.trim();
+        if !filter.is_empty() {
+            sql.push_str(&format!(" WHERE {filter}"));
+        }
+        if let Some(sort) = &request.sort {
+            sql.push_str(&format!(
+                " ORDER BY {} {}",
+                quote_pg_ident(&sort.column),
+                sort.direction.as_sql()
+            ));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", page_size + 1, offset));
+
+        let mut result = Self::run_simple_query_on_client(&client, &sql, page_size + 1).await?;
+        let has_more = result.rows.len() > page_size;
+        if has_more {
+            result.rows.truncate(page_size);
+        }
+
+        Ok(TablePageResult {
+            request: request.clone(),
+            primary_key_columns: pk_columns,
+            result,
+            has_more,
+        })
+    }
+
+    async fn apply_table_changes(
+        &self,
+        database: &str,
+        statements: &[String],
+    ) -> Result<u64, CoreError> {
+        if statements.is_empty() {
+            return Ok(0);
+        }
+        let client = self.client_for_database(database).await?;
+        client.batch_execute("BEGIN").await.map_err(map_pg_error)?;
+
+        let mut total_affected = 0u64;
+        for stmt in statements {
+            match client.execute(stmt.as_str(), &[]).await {
+                Ok(count) => total_affected += count,
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(map_pg_error(err));
+                }
+            }
+        }
+
+        client.batch_execute("COMMIT").await.map_err(map_pg_error)?;
+        Ok(total_affected)
     }
 
     async fn close(&self) -> Result<(), CoreError> {
@@ -416,6 +489,20 @@ mod tests {
 
         let syntax_err = session.execute_query("SELEC * FROM", 10).await;
         assert!(syntax_err.is_err());
+
+        let page = session
+            .fetch_table_page(&TablePageRequest {
+                database: profile.database.clone(),
+                schema: "public".into(),
+                table: "users".into(),
+                page: 0,
+                page_size: 10,
+                sort: None,
+                filter_where: String::new(),
+            })
+            .await
+            .expect("fetch_table_page deve funcionar");
+        assert!(!page.result.columns.is_empty());
 
         session.close().await.expect("close deve funcionar");
     }

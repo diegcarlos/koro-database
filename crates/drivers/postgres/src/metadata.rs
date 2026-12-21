@@ -423,3 +423,27 @@ pub async fn list_table_children(
 
     Ok(nodes)
 }
+
+/// Retorna as colunas que compõem a chave primária (PRIMARY KEY) de uma tabela, na ordem definida.
+pub async fn fetch_primary_key_columns(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<String>, CoreError> {
+    let rows = client
+        .query(
+            "SELECT a.attname \
+             FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace \
+             JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true \
+             JOIN pg_attribute a ON a.attrelid = rel.oid AND a.attnum = k.attnum \
+             WHERE nsp.nspname = $1 AND rel.relname = $2 AND con.contype = 'p' \
+             ORDER BY k.ord",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}

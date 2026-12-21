@@ -8,6 +8,7 @@ use crate::connection::{
     ConnectionFolder, ConnectionHistoryEntry, ConnectionProfile, ConnectionsConfig,
 };
 use crate::driver::DriverDescriptor;
+use crate::grid::{PendingChanges, SortSpec};
 use crate::metadata::MetadataNode;
 use crate::query::{QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet};
 use crate::settings::{
@@ -37,6 +38,26 @@ pub enum WorkspaceTab {
         last_result: Option<QueryResultSet>,
         last_error: Option<String>,
     },
+    /// Aba de visualização e edição paginada/virtualizada de uma tabela ou view.
+    TableData {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+        table: String,
+        page: usize,
+        page_size: usize,
+        sort: Option<SortSpec>,
+        filter_where: String,
+        primary_key_columns: Vec<String>,
+        result: Option<QueryResultSet>,
+        has_more: bool,
+        loading: bool,
+        pending: PendingChanges,
+        selected_cell: Option<(usize, usize)>,
+        hidden_columns: BTreeSet<usize>,
+    },
 }
 
 impl WorkspaceTab {
@@ -45,6 +66,7 @@ impl WorkspaceTab {
         match self {
             Self::Welcome => "Boas-vindas",
             Self::SqlEditor { title, .. } => title.as_str(),
+            Self::TableData { title, .. } => title.as_str(),
         }
     }
 }
@@ -443,6 +465,58 @@ impl AppState {
         let new_index = self.tabs.len() - 1;
         self.active_tab = new_index;
         self.push_log(LogLevel::Info, "workspace", format!("Aba aberta: {title}"));
+        new_index
+    }
+
+    /// Abre (ou foca se já aberta) uma aba de dados para a tabela/view especificada.
+    pub fn open_table_data_tab(
+        &mut self,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+        table: String,
+    ) -> usize {
+        if let Some(existing_idx) = self.tabs.iter().position(|tab| match tab {
+            WorkspaceTab::TableData {
+                connection_id: cid,
+                database: db,
+                schema: sch,
+                table: tbl,
+                ..
+            } => *cid == connection_id && *db == database && *sch == schema && *tbl == table,
+            _ => false,
+        }) {
+            self.active_tab = existing_idx;
+            return existing_idx;
+        }
+
+        let title = format!("{schema}.{table}");
+        self.tabs.push(WorkspaceTab::TableData {
+            id: Uuid::new_v4(),
+            title: title.clone(),
+            connection_id,
+            database,
+            schema,
+            table,
+            page: 0,
+            page_size: 100,
+            sort: None,
+            filter_where: String::new(),
+            primary_key_columns: Vec::new(),
+            result: None,
+            has_more: false,
+            loading: true,
+            pending: PendingChanges::default(),
+            selected_cell: None,
+            hidden_columns: BTreeSet::new(),
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        self.push_log(
+            LogLevel::Info,
+            "data_grid",
+            format!("Aba de dados aberta: {title}"),
+        );
         new_index
     }
 

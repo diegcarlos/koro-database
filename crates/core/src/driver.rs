@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::capabilities::DatabaseCapabilities;
 use crate::connection::{ConnectionProfile, ConnectionTestResult, DriverKind};
 use crate::error::CoreError;
+use crate::grid::{TablePageRequest, TablePageResult};
 use crate::metadata::{MetadataNode, MetadataPath};
 use crate::query::QueryResultSet;
 
@@ -40,6 +41,19 @@ pub trait DatabaseSession: Send + Sync {
 
     /// Solicita o cancelamento da consulta em andamento no servidor.
     async fn cancel_running(&self) -> Result<(), CoreError>;
+
+    /// Busca uma página de dados de uma tabela/view aplicando filtro e ordenação no banco.
+    async fn fetch_table_page(
+        &self,
+        request: &TablePageRequest,
+    ) -> Result<TablePageResult, CoreError>;
+
+    /// Aplica um lote de mutações SQL dentro de uma única transação (`BEGIN`/`COMMIT`/`ROLLBACK`).
+    async fn apply_table_changes(
+        &self,
+        database: &str,
+        statements: &[String],
+    ) -> Result<u64, CoreError>;
 
     /// Encerra a sessão e libera recursos de rede.
     async fn close(&self) -> Result<(), CoreError>;
