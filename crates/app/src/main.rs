@@ -5,6 +5,7 @@ mod bridge;
 mod connection_dialog;
 mod data_grid;
 mod sql_editor;
+mod structure_editor;
 mod theme;
 
 use std::sync::Arc;

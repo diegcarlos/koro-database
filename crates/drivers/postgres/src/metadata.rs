@@ -1,4 +1,7 @@
-use rust_dbeaver_core::{CoreError, MetadataNode, MetadataNodeKind, MetadataPath};
+use rust_dbeaver_core::{
+    ColumnSpec, ConstraintSpec, CoreError, ForeignKeySpec, IndexSpec, MetadataNode,
+    MetadataNodeKind, MetadataPath, TableStructure,
+};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -446,4 +449,146 @@ pub async fn fetch_primary_key_columns(
         .map_err(map_pg_error)?;
 
     Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
+/// Carrega a estrutura completa de uma tabela (colunas, PK, FKs, índices e constraints).
+pub async fn fetch_table_structure(
+    client: &Client,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Result<TableStructure, CoreError> {
+    let pk_cols = fetch_primary_key_columns(client, schema, table).await?;
+
+    let col_rows = client
+        .query(
+            "SELECT column_name, data_type, is_nullable, column_default \
+             FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = $2 \
+             ORDER BY ordinal_position",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    let columns: Vec<ColumnSpec> = col_rows
+        .into_iter()
+        .map(|row| {
+            let name: String = row.get(0);
+            let data_type: String = row.get(1);
+            let is_nullable: String = row.get(2);
+            let default_expr: Option<String> = row.get(3);
+            let primary_key = pk_cols.contains(&name);
+            ColumnSpec {
+                name,
+                data_type,
+                not_null: is_nullable == "NO",
+                default_expr,
+                primary_key,
+            }
+        })
+        .collect();
+
+    let fk_rows = client
+        .query(
+            "SELECT con.conname, a.attname, nsp2.nspname, rel2.relname, a2.attname \
+             FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = rel.oid AND a.attnum = con.conkey[1] \
+             JOIN pg_class rel2 ON rel2.oid = con.confrelid \
+             JOIN pg_namespace nsp2 ON nsp2.oid = rel2.relnamespace \
+             JOIN pg_attribute a2 ON a2.attrelid = rel2.oid AND a2.attnum = con.confkey[1] \
+             WHERE nsp.nspname = $1 AND rel.relname = $2 AND con.contype = 'f' \
+             ORDER BY con.conname",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    let foreign_keys: Vec<ForeignKeySpec> = fk_rows
+        .into_iter()
+        .map(|row| ForeignKeySpec {
+            name: row.get(0),
+            column: row.get(1),
+            ref_schema: row.get(2),
+            ref_table: row.get(3),
+            ref_column: row.get(4),
+        })
+        .collect();
+
+    let idx_rows = client
+        .query(
+            "SELECT ic.relname, ix.indisunique, \
+                    (SELECT string_agg(a.attname, ',' ORDER BY ord.n) \
+                     FROM unnest(ix.indkey) WITH ORDINALITY AS ord(attnum, n) \
+                     JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = ord.attnum) \
+             FROM pg_index ix \
+             JOIN pg_class tc ON tc.oid = ix.indrelid \
+             JOIN pg_class ic ON ic.oid = ix.indexrelid \
+             JOIN pg_namespace n ON n.oid = tc.relnamespace \
+             WHERE n.nspname = $1 AND tc.relname = $2 AND NOT ix.indisprimary \
+             ORDER BY ic.relname",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    let indexes: Vec<IndexSpec> = idx_rows
+        .into_iter()
+        .map(|row| {
+            let col_csv: Option<String> = row.get(2);
+            let columns = col_csv
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            IndexSpec {
+                name: row.get(0),
+                unique: row.get(1),
+                columns,
+            }
+        })
+        .collect();
+
+    let con_rows = client
+        .query(
+            "SELECT con.conname, con.contype::text, pg_get_constraintdef(con.oid) \
+             FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace \
+             WHERE nsp.nspname = $1 AND rel.relname = $2 AND con.contype IN ('u', 'c') \
+             ORDER BY con.conname",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    let constraints: Vec<ConstraintSpec> = con_rows
+        .into_iter()
+        .map(|row| {
+            let contype: String = row.get(1);
+            ConstraintSpec {
+                name: row.get(0),
+                kind: if contype == "u" {
+                    "UNIQUE".to_string()
+                } else {
+                    "CHECK".to_string()
+                },
+                definition: row.get(2),
+            }
+        })
+        .collect();
+
+    Ok(TableStructure {
+        database: database.to_string(),
+        schema: schema.to_string(),
+        table: table.to_string(),
+        is_new: false,
+        columns,
+        foreign_keys,
+        indexes,
+        constraints,
+    })
 }

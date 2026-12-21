@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::capabilities::DatabaseCapabilities;
 use crate::connection::{ConnectionProfile, ConnectionTestResult, DriverKind};
 use crate::error::CoreError;
+use crate::ddl::TableStructure;
 use crate::grid::{TablePageRequest, TablePageResult};
 use crate::metadata::{MetadataNode, MetadataPath};
 use crate::query::QueryResultSet;
@@ -54,6 +55,14 @@ pub trait DatabaseSession: Send + Sync {
         database: &str,
         statements: &[String],
     ) -> Result<u64, CoreError>;
+
+    /// Carrega a estrutura completa (colunas, PK, FK, índices e constraints) de uma tabela.
+    async fn fetch_table_structure(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<TableStructure, CoreError>;
 
     /// Encerra a sessão e libera recursos de rede.
     async fn close(&self) -> Result<(), CoreError>;

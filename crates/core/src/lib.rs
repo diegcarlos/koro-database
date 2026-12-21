@@ -7,6 +7,7 @@
 
 pub mod capabilities;
 pub mod connection;
+pub mod ddl;
 pub mod driver;
 pub mod error;
 pub mod grid;
@@ -20,6 +21,10 @@ pub use capabilities::DatabaseCapabilities;
 pub use connection::{
     ConnectionFolder, ConnectionHistoryEntry, ConnectionProfile, ConnectionTestResult,
     ConnectionsConfig, DriverKind, SshTunnelConfig, SslMode,
+};
+pub use ddl::{
+    ColumnSpec, ConstraintSpec, ForeignKeySpec, IndexSpec, TableStructure,
+    generate_alter_table_ddl, generate_create_table_ddl, generate_drop_table_ddl,
 };
 pub use driver::{DatabaseDriver, DatabaseSession, DriverDescriptor, DriverRegistry};
 pub use error::CoreError;
@@ -363,5 +368,46 @@ mod tests {
         let s2 = SortSpec::toggle_for_column(Some(&s1), "name").unwrap();
         assert_eq!(s2.direction, SortDirection::Desc);
         assert!(SortSpec::toggle_for_column(Some(&s2), "name").is_none());
+    }
+
+    #[test]
+    fn ddl_generates_create_alter_and_flags_destructive() {
+        let mut spec = TableStructure::new_empty("postgres".into(), "public".into(), "items".into());
+        spec.columns.push(ColumnSpec {
+            name: "title".into(),
+            data_type: "text".into(),
+            not_null: true,
+            default_expr: None,
+            primary_key: false,
+        });
+        spec.indexes.push(IndexSpec {
+            name: "idx_items_title".into(),
+            columns: vec!["title".into()],
+            unique: false,
+        });
+
+        let create_stmts = generate_create_table_ddl(&spec).expect("CREATE DDL");
+        assert_eq!(create_stmts.len(), 2);
+        assert!(create_stmts[0].contains("CREATE TABLE \"public\".\"items\""));
+        assert!(create_stmts[0].contains("PRIMARY KEY (\"id\")"));
+        assert!(create_stmts[1].contains("CREATE INDEX \"idx_items_title\""));
+
+        let mut draft = spec.clone();
+        draft.columns.remove(1);
+        draft.columns.push(ColumnSpec {
+            name: "price".into(),
+            data_type: "numeric(10,2)".into(),
+            not_null: true,
+            default_expr: Some("0".into()),
+            primary_key: false,
+        });
+        let (alter_stmts, destructive) =
+            generate_alter_table_ddl(&spec, &draft).expect("ALTER DDL");
+        assert!(destructive);
+        assert!(alter_stmts.iter().any(|s| s.contains("DROP COLUMN \"title\"")));
+        assert!(alter_stmts.iter().any(|s| s.contains("ADD COLUMN \"price\"")));
+
+        let drop_sql = generate_drop_table_ddl("public", "items");
+        assert_eq!(drop_sql, "DROP TABLE \"public\".\"items\"");
     }
 }

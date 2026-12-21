@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use rust_dbeaver_core::{
     CellValue, ColumnInfo, ConnectionProfile, ConnectionTestResult, CoreError,
     DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, MetadataNode, MetadataPath,
-    QueryResultSet, TablePageRequest, TablePageResult, quote_pg_ident,
+    QueryResultSet, TablePageRequest, TablePageResult, TableStructure, quote_pg_ident,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -264,6 +264,16 @@ impl DatabaseSession for PostgresSession {
 
         client.batch_execute("COMMIT").await.map_err(map_pg_error)?;
         Ok(total_affected)
+    }
+
+    async fn fetch_table_structure(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<TableStructure, CoreError> {
+        let client = self.client_for_database(database).await?;
+        metadata::fetch_table_structure(&client, database, schema, table).await
     }
 
     async fn close(&self) -> Result<(), CoreError> {

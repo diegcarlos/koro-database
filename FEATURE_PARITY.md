@@ -102,9 +102,9 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| Criar/alterar/excluir tabelas, colunas, tipos, defaults | DDL | Alta | Todos | NOT_STARTED | Object Editor | — | Planejado para Fase 5 |
-| Gerenciar PK, FK, índices e constraints | DDL | Alta | Todos | NOT_STARTED | Constraints/Indexes Tab | — | Planejado para Fase 5 |
-| Gerar SQL DDL e confirmação de ações destrutivas | DDL | Alta | Todos | NOT_STARTED | Save DDL Dialog | — | Planejado para Fase 5 |
+| Criar/alterar/excluir tabelas, colunas, tipos, defaults | DDL | Alta | PostgreSQL | TESTED | Object Editor | `ddl_generates_create_alter_and_flags_destructive` | Sub-aba `Colunas` + criação/exclusão via `WorkspaceTab::TableStructure` |
+| Gerenciar PK, FK, índices e constraints | DDL | Alta | PostgreSQL | IMPLEMENTED | Constraints/Indexes Tab | Introspecção `pg_constraint`/`pg_index` pronta | Edição visual de colunas/índices; criação de novas FKs na UI pendente |
+| Gerar SQL DDL e confirmação de ações destrutivas | DDL | Alta | PostgreSQL | TESTED | Save DDL Dialog | `ddl_generates_create_alter_and_flags_destructive` | Preview com syntax highlighting + modal obrigatório para `DROP`/mudança de tipo |
 
 ---
 

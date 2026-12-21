@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::connection::{
     ConnectionFolder, ConnectionHistoryEntry, ConnectionProfile, ConnectionsConfig,
 };
+use crate::ddl::TableStructure;
 use crate::driver::DriverDescriptor;
 use crate::grid::{PendingChanges, SortSpec};
 use crate::metadata::MetadataNode;
@@ -58,6 +59,18 @@ pub enum WorkspaceTab {
         selected_cell: Option<(usize, usize)>,
         hidden_columns: BTreeSet<usize>,
     },
+    /// Aba do Database Structure Editor para criação/alteração de tabelas e DDL.
+    TableStructure {
+        id: Uuid,
+        title: String,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+        table: String,
+        original: Option<TableStructure>,
+        draft: TableStructure,
+        loading: bool,
+    },
 }
 
 impl WorkspaceTab {
@@ -67,6 +80,7 @@ impl WorkspaceTab {
             Self::Welcome => "Boas-vindas",
             Self::SqlEditor { title, .. } => title.as_str(),
             Self::TableData { title, .. } => title.as_str(),
+            Self::TableStructure { title, .. } => title.as_str(),
         }
     }
 }
@@ -517,6 +531,59 @@ impl AppState {
             "data_grid",
             format!("Aba de dados aberta: {title}"),
         );
+        new_index
+    }
+
+    /// Abre (ou foca) uma aba de estrutura/DDL para uma tabela existente.
+    pub fn open_table_structure_tab(
+        &mut self,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+        table: String,
+    ) -> usize {
+        let title = format!("DDL {schema}.{table}");
+        let mut placeholder = TableStructure::new_empty(database.clone(), schema.clone(), table.clone());
+        placeholder.is_new = false;
+        self.tabs.push(WorkspaceTab::TableStructure {
+            id: Uuid::new_v4(),
+            title: title.clone(),
+            connection_id,
+            database,
+            schema,
+            table,
+            original: None,
+            draft: placeholder,
+            loading: true,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        self.push_log(LogLevel::Info, "ddl", format!("Aba DDL aberta: {title}"));
+        new_index
+    }
+
+    /// Abre uma aba para criação de nova tabela em um schema.
+    pub fn open_new_table_tab(
+        &mut self,
+        connection_id: Uuid,
+        database: String,
+        schema: String,
+    ) -> usize {
+        let title = format!("Nova Tabela ({schema})");
+        let draft = TableStructure::new_empty(database.clone(), schema.clone(), "nova_tabela".into());
+        self.tabs.push(WorkspaceTab::TableStructure {
+            id: Uuid::new_v4(),
+            title,
+            connection_id,
+            database,
+            schema,
+            table: "nova_tabela".into(),
+            original: None,
+            draft,
+            loading: false,
+        });
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
         new_index
     }
 
