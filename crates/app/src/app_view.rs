@@ -102,6 +102,24 @@ struct ResizeState {
     start_size: f32,
 }
 
+/// Barra de rolagem visual atualmente sendo arrastada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollbarTarget {
+    GridX,
+    GridY,
+    ResultsX,
+}
+
+/// Estado transitório de arraste de uma barra de rolagem visual.
+#[derive(Debug, Clone, Copy)]
+struct ScrollbarDragState {
+    target: ScrollbarTarget,
+    start_mouse: f32,
+    start_scroll: f32,
+    max_scroll: f32,
+    track_travel: f32,
+}
+
 /// Comandos executáveis via menus, toolbar, atalhos ou Command Palette.
 #[derive(Debug, Clone, Copy)]
 enum PaletteCommand {
@@ -165,6 +183,7 @@ pub struct RootView {
     autocomplete_items: Vec<CompletionItem>,
     autocomplete_selected: usize,
     resize: Option<ResizeState>,
+    scrollbar_drag: Option<ScrollbarDragState>,
     persistence_status: SharedString,
 }
 
@@ -210,6 +229,7 @@ impl RootView {
             autocomplete_items: Vec::new(),
             autocomplete_selected: 0,
             resize: None,
+            scrollbar_drag: None,
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
 
@@ -2046,6 +2066,34 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(drag) = self.scrollbar_drag {
+            let current = match drag.target {
+                ScrollbarTarget::GridY => f32::from(event.position.y),
+                ScrollbarTarget::GridX | ScrollbarTarget::ResultsX => f32::from(event.position.x),
+            };
+            let delta_scroll =
+                ((current - drag.start_mouse) / drag.track_travel.max(1.0)) * drag.max_scroll;
+            let next_scroll = (drag.start_scroll + delta_scroll).clamp(0.0, drag.max_scroll);
+
+            match drag.target {
+                ScrollbarTarget::GridX => {
+                    self.grid_x_scroll_handle
+                        .set_offset(point(px(-next_scroll), px(0.0)));
+                }
+                ScrollbarTarget::ResultsX => {
+                    self.results_x_scroll_handle
+                        .set_offset(point(px(-next_scroll), px(0.0)));
+                }
+                ScrollbarTarget::GridY => {
+                    let h = self.grid_scroll_handle.0.borrow().base_handle.clone();
+                    let cur_x = h.offset().x;
+                    h.set_offset(point(cur_x, px(-next_scroll)));
+                }
+            }
+            cx.notify();
+            return;
+        }
+
         let Some(resize) = self.resize else {
             return;
         };
@@ -2067,10 +2115,194 @@ impl RootView {
     }
 
     fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.scrollbar_drag.take().is_some() {
+            changed = true;
+        }
         if self.resize.take().is_some() {
             self.persist_settings();
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
+    }
+
+    /// Renderiza uma barra de rolagem horizontal clicável e arrastável.
+    fn render_horizontal_scrollbar(
+        &self,
+        id_prefix: &'static str,
+        handle: &ScrollHandle,
+        total_content_width: f32,
+        target: ScrollbarTarget,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bounds = handle.bounds();
+        let viewport_w = f32::from(bounds.size.width);
+        let mut max_x = f32::from(handle.max_offset().x).max(0.0);
+        if max_x <= 0.5 && viewport_w > 1.0 && total_content_width > viewport_w {
+            max_x = (total_content_width - viewport_w).max(0.0);
+        }
+        if max_x <= 1.0 || viewport_w <= 1.0 {
+            return div().into_any_element();
+        }
+
+        let scroll_x = (-f32::from(handle.offset().x)).clamp(0.0, max_x);
+        let content_w = viewport_w + max_x;
+        let thumb_w = ((viewport_w / content_w) * viewport_w).clamp(40.0, viewport_w);
+        let track_travel = (viewport_w - thumb_w).max(1.0);
+        let thumb_left = (scroll_x / max_x) * track_travel;
+        let is_dragging = matches!(self.scrollbar_drag, Some(d) if d.target == target);
+        let origin_x = f32::from(bounds.origin.x);
+        let handle_track = handle.clone();
+
+        div()
+            .id(SharedString::from(format!("{id_prefix}-track")))
+            .h(px(12.0))
+            .w_full()
+            .flex_shrink_0()
+            .bg(palette.surface)
+            .border_t_1()
+            .border_color(palette.border)
+            .relative()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let mouse_x = f32::from(event.position.x);
+                    let rel_x = mouse_x - origin_x - thumb_w * 0.5;
+                    let ratio = (rel_x / track_travel).clamp(0.0, 1.0);
+                    let new_scroll = ratio * max_x;
+                    handle_track.set_offset(point(px(-new_scroll), px(0.0)));
+                    this.scrollbar_drag = Some(ScrollbarDragState {
+                        target,
+                        start_mouse: mouse_x,
+                        start_scroll: new_scroll,
+                        max_scroll: max_x,
+                        track_travel,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-thumb")))
+                    .absolute()
+                    .top(px(2.0))
+                    .bottom(px(2.0))
+                    .left(px(thumb_left))
+                    .w(px(thumb_w))
+                    .rounded(px(4.0))
+                    .bg(if is_dragging {
+                        gpui::Hsla::from(palette.primary)
+                    } else {
+                        palette.primary_tint(0.55)
+                    })
+                    .hover(|h| h.bg(palette.primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.scrollbar_drag = Some(ScrollbarDragState {
+                                target,
+                                start_mouse: f32::from(event.position.x),
+                                start_scroll: scroll_x,
+                                max_scroll: max_x,
+                                track_travel,
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Renderiza uma barra de rolagem vertical clicável e arrastável.
+    fn render_vertical_scrollbar(
+        &self,
+        id_prefix: &'static str,
+        handle: &ScrollHandle,
+        target: ScrollbarTarget,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bounds = handle.bounds();
+        let viewport_h = f32::from(bounds.size.height);
+        let max_y = f32::from(handle.max_offset().y).max(0.0);
+        if max_y <= 1.0 || viewport_h <= 1.0 {
+            return div().into_any_element();
+        }
+
+        let scroll_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
+        let content_h = viewport_h + max_y;
+        let thumb_h = ((viewport_h / content_h) * viewport_h).clamp(32.0, viewport_h);
+        let track_travel = (viewport_h - thumb_h).max(1.0);
+        let thumb_top = (scroll_y / max_y) * track_travel;
+        let is_dragging = matches!(self.scrollbar_drag, Some(d) if d.target == target);
+        let origin_y = f32::from(bounds.origin.y);
+        let handle_track = handle.clone();
+
+        div()
+            .id(SharedString::from(format!("{id_prefix}-track")))
+            .w(px(12.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(palette.surface)
+            .border_l_1()
+            .border_color(palette.border)
+            .relative()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let mouse_y = f32::from(event.position.y);
+                    let rel_y = mouse_y - origin_y - thumb_h * 0.5;
+                    let ratio = (rel_y / track_travel).clamp(0.0, 1.0);
+                    let new_scroll = ratio * max_y;
+                    let cur_x = handle_track.offset().x;
+                    handle_track.set_offset(point(cur_x, px(-new_scroll)));
+                    this.scrollbar_drag = Some(ScrollbarDragState {
+                        target,
+                        start_mouse: mouse_y,
+                        start_scroll: new_scroll,
+                        max_scroll: max_y,
+                        track_travel,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-thumb")))
+                    .absolute()
+                    .left(px(2.0))
+                    .right(px(2.0))
+                    .top(px(thumb_top))
+                    .h(px(thumb_h))
+                    .rounded(px(4.0))
+                    .bg(if is_dragging {
+                        gpui::Hsla::from(palette.primary)
+                    } else {
+                        palette.primary_tint(0.55)
+                    })
+                    .hover(|h| h.bg(palette.primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.scrollbar_drag = Some(ScrollbarDragState {
+                                target,
+                                start_mouse: f32::from(event.position.y),
+                                start_scroll: scroll_y,
+                                max_scroll: max_y,
+                                track_travel,
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn node_icon(kind: MetadataNodeKind) -> IconName {
@@ -3881,146 +4113,229 @@ impl RootView {
                             }),
                     ),
             )
-            // Área do grid com scroll horizontal (X) sincronizado entre cabeçalho e linhas
-            // e scroll vertical (Y) virtualizado
+            // Área do grid com scroll horizontal (X) sincronizado entre cabeçalho e linhas,
+            // scroll vertical (Y) virtualizado e barras de rolagem visuais arrastáveis
             .child({
-                let total_grid_width =
-                    px(GRID_ROW_NUM_WIDTH + (visible_cols.len() as f32) * GRID_COL_WIDTH);
+                let total_grid_width_f32 =
+                    GRID_ROW_NUM_WIDTH + (visible_cols.len() as f32) * GRID_COL_WIDTH;
+                let total_grid_width = px(total_grid_width_f32);
+                let grid_y_handle = self.grid_scroll_handle.0.borrow().base_handle.clone();
+                let y_scrollbar = self.render_vertical_scrollbar(
+                    "dg-scroll-y",
+                    &grid_y_handle,
+                    ScrollbarTarget::GridY,
+                    palette,
+                    cx,
+                );
+                let x_scrollbar = self.render_horizontal_scrollbar(
+                    "dg-scroll-x",
+                    &self.grid_x_scroll_handle,
+                    total_grid_width_f32,
+                    ScrollbarTarget::GridX,
+                    palette,
+                    cx,
+                );
+
                 div()
-                    .id("table-data-scroll-x")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.grid_x_scroll_handle)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
                     .child(
                         div()
-                            .min_w(total_grid_width)
+                            .flex_1()
+                            .min_h_0()
                             .w_full()
-                            .h_full()
                             .flex()
-                            .flex_col()
-                            // Cabeçalho de colunas clicável (sort no banco + ocultar)
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .h(px(28.0))
-                                    .w_full()
-                                    .bg(palette.surface_elevated)
-                                    .border_b_1()
-                                    .border_color(palette.border)
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(GRID_ROW_NUM_WIDTH))
-                                            .flex_shrink_0()
-                                            .px_2()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child("#"),
-                                    )
-                                    .children(visible_cols.iter().map(|(c_idx, name, ty)| {
-                                        let col_idx = *c_idx;
-                                        let col_name = name.clone();
-                                        let sort_indicator = sort_clone
-                                            .as_ref()
-                                            .filter(|s| s.column == *name)
-                                            .map(|s| s.direction.as_sql())
-                                            .unwrap_or("");
-
-                                        div()
-                                            .id(SharedString::from(format!("dg-hdr-{col_idx}")))
-                                            .w(px(GRID_COL_WIDTH))
-                                            .flex_shrink_0()
-                                            .h_full()
-                                            .px_2()
-                                            .border_r_1()
-                                            .border_color(palette.border)
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(WorkspaceTab::TableData {
-                                                    sort,
-                                                    page,
-                                                    ..
-                                                }) = this.state.tabs.get_mut(tab_idx)
-                                                {
-                                                    *sort = SortSpec::toggle_for_column(
-                                                        sort.as_ref(),
-                                                        &col_name,
-                                                    );
-                                                    *page = 0;
-                                                    this.load_table_page_for_tab(tab_idx, cx);
-                                                }
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(palette.primary)
-                                                            .truncate()
-                                                            .child(name.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(palette.text_secondary)
-                                                            .child(ty.clone()),
-                                                    )
-                                                    .when(!sort_indicator.is_empty(), |s| {
-                                                        s.child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(palette.warning)
-                                                                .child(sort_indicator),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "dg-hide-{col_idx}"
-                                                    )))
-                                                    .p(px(2.0))
-                                                    .hover(|h| h.bg(palette.background))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Some(WorkspaceTab::TableData {
-                                                            hidden_columns,
-                                                            ..
-                                                        }) = this.state.tabs.get_mut(tab_idx)
-                                                        {
-                                                            hidden_columns.insert(col_idx);
-                                                            cx.notify();
-                                                        }
-                                                    }))
-                                                    .child(icon(
-                                                        IconName::Eye,
-                                                        11.0,
-                                                        palette.text_secondary,
-                                                    )),
-                                            )
-                                    })),
-                            )
-                            // Área virtualizada com scroll Y explícito
-                            .child(
-                                div()
+                                    .id("table-data-scroll-x")
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .child(list_element),
-                            ),
+                                    .overflow_x_scroll()
+                                    .track_scroll(&self.grid_x_scroll_handle)
+                                    .on_scroll(cx.listener(|_, _, _, cx| {
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .min_w(total_grid_width)
+                                            .w_full()
+                                            .h_full()
+                                            .flex()
+                                            .flex_col()
+                                            // Cabeçalho de colunas clicável (sort no banco + ocultar)
+                                            .child(
+                                                div()
+                                                    .h(px(28.0))
+                                                    .w_full()
+                                                    .bg(palette.surface_elevated)
+                                                    .border_b_1()
+                                                    .border_color(palette.border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .w(px(GRID_ROW_NUM_WIDTH))
+                                                            .flex_shrink_0()
+                                                            .px_2()
+                                                            .text_xs()
+                                                            .text_color(palette.text_secondary)
+                                                            .child("#"),
+                                                    )
+                                                    .children(visible_cols.iter().map(
+                                                        |(c_idx, name, ty)| {
+                                                            let col_idx = *c_idx;
+                                                            let col_name = name.clone();
+                                                            let sort_indicator = sort_clone
+                                                                .as_ref()
+                                                                .filter(|s| s.column == *name)
+                                                                .map(|s| s.direction.as_sql())
+                                                                .unwrap_or("");
+
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "dg-hdr-{col_idx}"
+                                                                )))
+                                                                .w(px(GRID_COL_WIDTH))
+                                                                .flex_shrink_0()
+                                                                .h_full()
+                                                                .px_2()
+                                                                .border_r_1()
+                                                                .border_color(palette.border)
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        if let Some(
+                                                                            WorkspaceTab::TableData {
+                                                                                sort,
+                                                                                page,
+                                                                                ..
+                                                                            },
+                                                                        ) = this
+                                                                            .state
+                                                                            .tabs
+                                                                            .get_mut(tab_idx)
+                                                                        {
+                                                                            *sort = SortSpec::toggle_for_column(
+                                                                                sort.as_ref(),
+                                                                                &col_name,
+                                                                            );
+                                                                            *page = 0;
+                                                                            this.load_table_page_for_tab(
+                                                                                tab_idx, cx,
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .min_w_0()
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .text_color(
+                                                                                    palette.primary,
+                                                                                )
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    name.clone(),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .text_color(
+                                                                                    palette
+                                                                                        .text_secondary,
+                                                                                )
+                                                                                .child(ty.clone()),
+                                                                        )
+                                                                        .when(
+                                                                            !sort_indicator
+                                                                                .is_empty(),
+                                                                            |s| {
+                                                                                s.child(
+                                                                                    div()
+                                                                                        .text_xs()
+                                                                                        .text_color(
+                                                                                            palette
+                                                                                                .warning,
+                                                                                        )
+                                                                                        .child(
+                                                                                            sort_indicator,
+                                                                                        ),
+                                                                                )
+                                                                            },
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "dg-hide-{col_idx}"
+                                                                            ),
+                                                                        ))
+                                                                        .p(px(2.0))
+                                                                        .hover(|h| {
+                                                                            h.bg(palette.background)
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                if let Some(
+                                                                                    WorkspaceTab::TableData {
+                                                                                        hidden_columns,
+                                                                                        ..
+                                                                                    },
+                                                                                ) = this
+                                                                                    .state
+                                                                                    .tabs
+                                                                                    .get_mut(tab_idx)
+                                                                                {
+                                                                                    hidden_columns
+                                                                                        .insert(
+                                                                                            col_idx,
+                                                                                        );
+                                                                                    cx.notify();
+                                                                                }
+                                                                            },
+                                                                        ))
+                                                                        .child(icon(
+                                                                            IconName::Eye,
+                                                                            11.0,
+                                                                            palette.text_secondary,
+                                                                        )),
+                                                                )
+                                                        },
+                                                    )),
+                                            )
+                                            // Área virtualizada com scroll Y explícito
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .w_full()
+                                                    .overflow_hidden()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(list_element),
+                                            ),
+                                    ),
+                            )
+                            .child(y_scrollbar),
                     )
+                    .child(x_scrollbar)
             })
             // Barra de edição inline + Inspetor de Valor (JSON/texto/NULL)
             .child(
@@ -4827,6 +5142,7 @@ impl RootView {
         &self,
         result: Option<&QueryResultSet>,
         palette: &ThemePalette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(res) = result else {
             return div()
@@ -4868,11 +5184,20 @@ impl RootView {
                     )),
             )
             .child({
-                let total_results_width =
-                    px(RESULTS_ROW_NUM_WIDTH + (res.columns.len() as f32) * RESULTS_COL_WIDTH);
+                let total_results_width_f32 =
+                    RESULTS_ROW_NUM_WIDTH + (res.columns.len() as f32) * RESULTS_COL_WIDTH;
+                let total_results_width = px(total_results_width_f32);
                 let rows_clone = res.rows.clone();
                 let row_count = rows_clone.len();
                 let palette_copy = *palette;
+                let x_scrollbar = self.render_horizontal_scrollbar(
+                    "res-scroll-x",
+                    &self.results_x_scroll_handle,
+                    total_results_width_f32,
+                    ScrollbarTarget::ResultsX,
+                    palette,
+                    cx,
+                );
 
                 div()
                     .flex_1()
@@ -4891,6 +5216,9 @@ impl RootView {
                             .w_full()
                             .overflow_x_scroll()
                             .track_scroll(&self.results_x_scroll_handle)
+                            .on_scroll(cx.listener(|_, _, _, cx| {
+                                cx.notify();
+                            }))
                             .child(
                                 div()
                                     .min_w(total_results_width)
@@ -5024,6 +5352,7 @@ impl RootView {
                                     ),
                             ),
                     )
+                    .child(x_scrollbar)
             })
             .into_any_element()
     }
@@ -5203,7 +5532,7 @@ impl RootView {
                     .gap_1()
                     .child(match active_tab {
                         BottomPanelTab::Results => {
-                            self.render_results_view(active_result, palette)
+                            self.render_results_view(active_result, palette, cx)
                         }
                         BottomPanelTab::Messages => {
                             if self.state.messages.is_empty() {
