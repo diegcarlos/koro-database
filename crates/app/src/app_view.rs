@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*,
-    px, uniform_list,
+    MouseUpEvent, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    div, point, prelude::*, px, uniform_list,
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, IndexSpec, LogLevel,
@@ -42,6 +42,10 @@ use crate::structure_editor::{
 use crate::theme::ThemePalette;
 
 const MAX_RESULT_ROWS: usize = 500;
+const GRID_ROW_NUM_WIDTH: f32 = 46.0;
+const GRID_COL_WIDTH: f32 = 160.0;
+const RESULTS_ROW_NUM_WIDTH: f32 = 38.0;
+const RESULTS_COL_WIDTH: f32 = 150.0;
 
 /// Menus disponíveis na barra superior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +157,8 @@ pub struct RootView {
     editor_focused: bool,
     grid_filter_focused: bool,
     grid_scroll_handle: UniformListScrollHandle,
+    grid_x_scroll_handle: ScrollHandle,
+    results_x_scroll_handle: ScrollHandle,
     cell_edit: Option<InlineEditState>,
     structure_form: StructureFormState,
     destructive_confirm: Option<DestructiveConfirmState>,
@@ -196,6 +202,8 @@ impl RootView {
             editor_focused: false,
             grid_filter_focused: false,
             grid_scroll_handle: UniformListScrollHandle::new(),
+            grid_x_scroll_handle: ScrollHandle::new(),
+            results_x_scroll_handle: ScrollHandle::new(),
             cell_edit: None,
             structure_form: StructureFormState::default(),
             destructive_confirm: None,
@@ -1559,11 +1567,13 @@ impl RootView {
             "left" => {
                 let next_pos = cur_col_pos.saturating_sub(1);
                 *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                self.scroll_grid_col_into_view(next_pos);
                 cx.notify();
             }
             "right" => {
                 let next_pos = (cur_col_pos + 1).min(visible_cols.len() - 1);
                 *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                self.scroll_grid_col_into_view(next_pos);
                 cx.notify();
             }
             "tab" => {
@@ -1573,6 +1583,7 @@ impl RootView {
                     (cur_col_pos + 1).min(visible_cols.len() - 1)
                 };
                 *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                self.scroll_grid_col_into_view(next_pos);
                 cx.notify();
             }
             "enter" | "f2" => {
@@ -1588,6 +1599,28 @@ impl RootView {
             }
             _ => {}
         }
+    }
+
+    /// Ajusta o scroll horizontal do Data Grid para manter a coluna selecionada visível.
+    fn scroll_grid_col_into_view(&self, col_pos: usize) {
+        let col_left = GRID_ROW_NUM_WIDTH + (col_pos as f32) * GRID_COL_WIDTH;
+        let col_right = col_left + GRID_COL_WIDTH;
+        let cur_scroll_x = (-f32::from(self.grid_x_scroll_handle.offset().x)).max(0.0);
+        let view_w = f32::from(self.grid_x_scroll_handle.bounds().size.width);
+        let max_x = f32::from(self.grid_x_scroll_handle.max_offset().x).max(0.0);
+        if view_w <= 0.0 {
+            return;
+        }
+        let next_x = if col_left < cur_scroll_x {
+            col_left
+        } else if col_right > cur_scroll_x + view_w {
+            (col_right - view_w).max(0.0)
+        } else {
+            return;
+        };
+        let clamped = next_x.clamp(0.0, max_x);
+        self.grid_x_scroll_handle
+            .set_offset(point(px(-clamped), px(0.0)));
     }
 
     fn handle_dialog_key(
@@ -3445,7 +3478,7 @@ impl RootView {
                                 .items_center()
                                 .child(
                                     div()
-                                        .w(px(46.0))
+                                        .w(px(GRID_ROW_NUM_WIDTH))
                                         .flex_shrink_0()
                                         .px_2()
                                         .text_xs()
@@ -3474,8 +3507,8 @@ impl RootView {
 
                                     div()
                                         .id(SharedString::from(format!("td-c-{r_idx}-{c_idx}")))
-                                        .flex_1()
-                                        .min_w(px(120.0))
+                                        .w(px(GRID_COL_WIDTH))
+                                        .flex_shrink_0()
                                         .h_full()
                                         .px_2()
                                         .border_r_1()
@@ -3848,114 +3881,147 @@ impl RootView {
                             }),
                     ),
             )
-            // Cabeçalho de colunas clicável (sort no banco + ocultar)
-            .child(
+            // Área do grid com scroll horizontal (X) sincronizado entre cabeçalho e linhas
+            // e scroll vertical (Y) virtualizado
+            .child({
+                let total_grid_width =
+                    px(GRID_ROW_NUM_WIDTH + (visible_cols.len() as f32) * GRID_COL_WIDTH);
                 div()
-                    .h(px(28.0))
-                    .w_full()
-                    .bg(palette.surface_elevated)
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(46.0))
-                            .flex_shrink_0()
-                            .px_2()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child("#"),
-                    )
-                    .children(visible_cols.iter().map(|(c_idx, name, ty)| {
-                        let col_idx = *c_idx;
-                        let col_name = name.clone();
-                        let sort_indicator = sort_clone
-                            .as_ref()
-                            .filter(|s| s.column == *name)
-                            .map(|s| s.direction.as_sql())
-                            .unwrap_or("");
-
-                        div()
-                            .id(SharedString::from(format!("dg-hdr-{col_idx}")))
-                            .flex_1()
-                            .min_w(px(120.0))
-                            .h_full()
-                            .px_2()
-                            .border_r_1()
-                            .border_color(palette.border)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(WorkspaceTab::TableData { sort, page, .. }) =
-                                    this.state.tabs.get_mut(tab_idx)
-                                {
-                                    *sort = SortSpec::toggle_for_column(sort.as_ref(), &col_name);
-                                    *page = 0;
-                                    this.load_table_page_for_tab(tab_idx, cx);
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.primary)
-                                            .truncate()
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(ty.clone()),
-                                    )
-                                    .when(!sort_indicator.is_empty(), |s| {
-                                        s.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(palette.warning)
-                                                .child(sort_indicator),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("dg-hide-{col_idx}")))
-                                    .p(px(2.0))
-                                    .hover(|h| h.bg(palette.background))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if let Some(WorkspaceTab::TableData {
-                                            hidden_columns,
-                                            ..
-                                        }) = this.state.tabs.get_mut(tab_idx)
-                                        {
-                                            hidden_columns.insert(col_idx);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(icon(IconName::Eye, 11.0, palette.text_secondary)),
-                            )
-                    })),
-            )
-            // Área virtualizada com scroll Y explícito
-            .child(
-                div()
+                    .id("table-data-scroll-x")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(list_element),
-            )
+                    .overflow_x_scroll()
+                    .track_scroll(&self.grid_x_scroll_handle)
+                    .child(
+                        div()
+                            .min_w(total_grid_width)
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            // Cabeçalho de colunas clicável (sort no banco + ocultar)
+                            .child(
+                                div()
+                                    .h(px(28.0))
+                                    .w_full()
+                                    .bg(palette.surface_elevated)
+                                    .border_b_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(GRID_ROW_NUM_WIDTH))
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .child("#"),
+                                    )
+                                    .children(visible_cols.iter().map(|(c_idx, name, ty)| {
+                                        let col_idx = *c_idx;
+                                        let col_name = name.clone();
+                                        let sort_indicator = sort_clone
+                                            .as_ref()
+                                            .filter(|s| s.column == *name)
+                                            .map(|s| s.direction.as_sql())
+                                            .unwrap_or("");
+
+                                        div()
+                                            .id(SharedString::from(format!("dg-hdr-{col_idx}")))
+                                            .w(px(GRID_COL_WIDTH))
+                                            .flex_shrink_0()
+                                            .h_full()
+                                            .px_2()
+                                            .border_r_1()
+                                            .border_color(palette.border)
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(WorkspaceTab::TableData {
+                                                    sort,
+                                                    page,
+                                                    ..
+                                                }) = this.state.tabs.get_mut(tab_idx)
+                                                {
+                                                    *sort = SortSpec::toggle_for_column(
+                                                        sort.as_ref(),
+                                                        &col_name,
+                                                    );
+                                                    *page = 0;
+                                                    this.load_table_page_for_tab(tab_idx, cx);
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(palette.primary)
+                                                            .truncate()
+                                                            .child(name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(palette.text_secondary)
+                                                            .child(ty.clone()),
+                                                    )
+                                                    .when(!sort_indicator.is_empty(), |s| {
+                                                        s.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(palette.warning)
+                                                                .child(sort_indicator),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "dg-hide-{col_idx}"
+                                                    )))
+                                                    .p(px(2.0))
+                                                    .hover(|h| h.bg(palette.background))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(WorkspaceTab::TableData {
+                                                            hidden_columns,
+                                                            ..
+                                                        }) = this.state.tabs.get_mut(tab_idx)
+                                                        {
+                                                            hidden_columns.insert(col_idx);
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(icon(
+                                                        IconName::Eye,
+                                                        11.0,
+                                                        palette.text_secondary,
+                                                    )),
+                                            )
+                                    })),
+                            )
+                            // Área virtualizada com scroll Y explícito
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(list_element),
+                            ),
+                    )
+            })
             // Barra de edição inline + Inspetor de Valor (JSON/texto/NULL)
             .child(
                 div()
@@ -4801,7 +4867,13 @@ impl RootView {
                         if res.truncated { " (truncado)" } else { "" }
                     )),
             )
-            .child(
+            .child({
+                let total_results_width =
+                    px(RESULTS_ROW_NUM_WIDTH + (res.columns.len() as f32) * RESULTS_COL_WIDTH);
+                let rows_clone = res.rows.clone();
+                let row_count = rows_clone.len();
+                let palette_copy = *palette;
+
                 div()
                     .flex_1()
                     .min_h_0()
@@ -4813,103 +4885,146 @@ impl RootView {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(26.0))
-                            .bg(palette.surface_elevated)
-                            .border_b_1()
-                            .border_color(palette.border)
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(38.0))
-                                    .px_2()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child("#"),
-                            )
-                            .children(res.columns.iter().map(|col| {
-                                div()
-                                    .flex_1()
-                                    .min_w(px(110.0))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.primary)
-                                            .child(col.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(col.type_name.clone()),
-                                    )
-                            })),
-                    )
-                    .child({
-                        let rows_clone = res.rows.clone();
-                        let row_count = rows_clone.len();
-                        let palette_copy = *palette;
-                        div()
+                            .id("sql-results-scroll-x")
                             .flex_1()
-                            .min_h(px(90.0))
+                            .min_h_0()
                             .w_full()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.results_x_scroll_handle)
                             .child(
-                                uniform_list(
-                                    "sql-results-virtual-list",
-                                    row_count,
-                                    move |range, _, _| {
-                                        range
-                                            .map(|r_idx| {
-                                                let row = &rows_clone[r_idx];
+                                div()
+                                    .min_w(total_results_width)
+                                    .w_full()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .h(px(26.0))
+                                            .w_full()
+                                            .bg(palette.surface_elevated)
+                                            .border_b_1()
+                                            .border_color(palette.border)
+                                            .flex()
+                                            .items_center()
+                                            .child(
                                                 div()
-                                                    .h(px(24.0))
-                                                    .w_full()
-                                                    .border_b_1()
-                                                    .border_color(palette_copy.surface_elevated)
-                                                    .bg(if r_idx % 2 == 1 {
-                                                        palette_copy.background
-                                                    } else {
-                                                        palette_copy.surface
-                                                    })
+                                                    .w(px(RESULTS_ROW_NUM_WIDTH))
+                                                    .flex_shrink_0()
+                                                    .px_2()
+                                                    .text_xs()
+                                                    .text_color(palette.text_secondary)
+                                                    .child("#"),
+                                            )
+                                            .children(res.columns.iter().map(|col| {
+                                                div()
+                                                    .w(px(RESULTS_COL_WIDTH))
+                                                    .flex_shrink_0()
+                                                    .px_2()
                                                     .flex()
                                                     .items_center()
+                                                    .gap_1()
+                                                    .min_w_0()
                                                     .child(
                                                         div()
-                                                            .w(px(38.0))
-                                                            .px_2()
                                                             .text_xs()
-                                                            .text_color(palette_copy.text_secondary)
-                                                            .child(format!("{}", r_idx + 1)),
-                                                    )
-                                                    .children(row.iter().map(|cell| {
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w(px(110.0))
-                                                            .px_2()
-                                                            .text_xs()
+                                                            .text_color(palette.primary)
                                                             .truncate()
-                                                            .text_color(if cell.is_null() {
-                                                                palette_copy.warning
-                                                            } else {
-                                                                palette_copy.text_primary
+                                                            .child(col.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(palette.text_secondary)
+                                                            .child(col.type_name.clone()),
+                                                    )
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h(px(90.0))
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                uniform_list(
+                                                    "sql-results-virtual-list",
+                                                    row_count,
+                                                    move |range, _, _| {
+                                                        range
+                                                            .map(|r_idx| {
+                                                                let row = &rows_clone[r_idx];
+                                                                div()
+                                                                    .h(px(24.0))
+                                                                    .w_full()
+                                                                    .border_b_1()
+                                                                    .border_color(
+                                                                        palette_copy
+                                                                            .surface_elevated,
+                                                                    )
+                                                                    .bg(if r_idx % 2 == 1 {
+                                                                        palette_copy.background
+                                                                    } else {
+                                                                        palette_copy.surface
+                                                                    })
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .child(
+                                                                        div()
+                                                                            .w(px(
+                                                                                RESULTS_ROW_NUM_WIDTH,
+                                                                            ))
+                                                                            .flex_shrink_0()
+                                                                            .px_2()
+                                                                            .text_xs()
+                                                                            .text_color(
+                                                                                palette_copy
+                                                                                    .text_secondary,
+                                                                            )
+                                                                            .child(format!(
+                                                                                "{}",
+                                                                                r_idx + 1
+                                                                            )),
+                                                                    )
+                                                                    .children(row.iter().map(
+                                                                        |cell| {
+                                                                            div()
+                                                                                .w(px(
+                                                                                    RESULTS_COL_WIDTH,
+                                                                                ))
+                                                                                .flex_shrink_0()
+                                                                                .px_2()
+                                                                                .text_xs()
+                                                                                .truncate()
+                                                                                .text_color(
+                                                                                    if cell
+                                                                                        .is_null()
+                                                                                    {
+                                                                                        palette_copy
+                                                                                            .warning
+                                                                                    } else {
+                                                                                        palette_copy
+                                                                                            .text_primary
+                                                                                    },
+                                                                                )
+                                                                                .child(
+                                                                                    cell
+                                                                                        .display_text(),
+                                                                                )
+                                                                        },
+                                                                    ))
                                                             })
-                                                            .child(cell.display_text())
-                                                    }))
-                                            })
-                                            .collect()
-                                    },
-                                )
-                                .size_full(),
-                            )
-                    }),
-            )
+                                                            .collect()
+                                                    },
+                                                )
+                                                .size_full(),
+                                            ),
+                                    ),
+                            ),
+                    )
+            })
             .into_any_element()
     }
 
