@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, SharedString, Window, div, prelude::*, px, uniform_list,
+    MouseUpEvent, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*,
+    px, uniform_list,
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, IndexSpec, LogLevel,
@@ -151,6 +152,7 @@ pub struct RootView {
     filter_focused: bool,
     editor_focused: bool,
     grid_filter_focused: bool,
+    grid_scroll_handle: UniformListScrollHandle,
     cell_edit: Option<InlineEditState>,
     structure_form: StructureFormState,
     destructive_confirm: Option<DestructiveConfirmState>,
@@ -193,6 +195,7 @@ impl RootView {
             filter_focused: false,
             editor_focused: false,
             grid_filter_focused: false,
+            grid_scroll_handle: UniformListScrollHandle::new(),
             cell_edit: None,
             structure_form: StructureFormState::default(),
             destructive_confirm: None,
@@ -1468,6 +1471,122 @@ impl RootView {
             && matches!(self.state.active_tab_ref(), Some(WorkspaceTab::SqlEditor { .. }))
         {
             self.handle_editor_key(key, mods, event.keystroke.key_char.as_deref(), cx);
+            return;
+        }
+
+        if matches!(self.state.active_tab_ref(), Some(WorkspaceTab::TableData { .. })) {
+            self.handle_grid_nav_key(key, mods, cx);
+        }
+    }
+
+    fn handle_grid_nav_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if mods.control || mods.alt || mods.platform {
+            return;
+        }
+        let tab_idx = self.state.active_tab;
+        let Some(WorkspaceTab::TableData {
+            result: Some(res),
+            pending,
+            selected_cell,
+            hidden_columns,
+            ..
+        }) = self.state.tabs.get_mut(tab_idx)
+        else {
+            return;
+        };
+
+        let total_rows = res.rows.len() + pending.inserted_rows.len();
+        if total_rows == 0 {
+            return;
+        }
+        let visible_cols: Vec<usize> = (0..res.columns.len())
+            .filter(|idx| !hidden_columns.contains(idx))
+            .collect();
+        if visible_cols.is_empty() {
+            return;
+        }
+
+        let (cur_row, cur_col) = selected_cell.unwrap_or((0, visible_cols[0]));
+        let cur_col_pos = visible_cols.iter().position(|c| *c == cur_col).unwrap_or(0);
+
+        match key {
+            "up" => {
+                let next_row = cur_row.saturating_sub(1);
+                *selected_cell = Some((next_row, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(next_row, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            "down" => {
+                let next_row = (cur_row + 1).min(total_rows - 1);
+                *selected_cell = Some((next_row, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(next_row, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            "pageup" => {
+                let next_row = cur_row.saturating_sub(10);
+                *selected_cell = Some((next_row, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(next_row, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            "pagedown" => {
+                let next_row = (cur_row + 10).min(total_rows - 1);
+                *selected_cell = Some((next_row, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(next_row, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            "home" => {
+                *selected_cell = Some((0, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            }
+            "end" => {
+                let last = total_rows - 1;
+                *selected_cell = Some((last, visible_cols[cur_col_pos]));
+                self.grid_scroll_handle
+                    .scroll_to_item(last, ScrollStrategy::Bottom);
+                cx.notify();
+            }
+            "left" => {
+                let next_pos = cur_col_pos.saturating_sub(1);
+                *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                cx.notify();
+            }
+            "right" => {
+                let next_pos = (cur_col_pos + 1).min(visible_cols.len() - 1);
+                *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                cx.notify();
+            }
+            "tab" => {
+                let next_pos = if mods.shift {
+                    cur_col_pos.saturating_sub(1)
+                } else {
+                    (cur_col_pos + 1).min(visible_cols.len() - 1)
+                };
+                *selected_cell = Some((cur_row, visible_cols[next_pos]));
+                cx.notify();
+            }
+            "enter" | "f2" => {
+                let row = Self::effective_row(res, pending, cur_row);
+                let val = row.get(visible_cols[cur_col_pos]).unwrap_or(&CellValue::Null);
+                *selected_cell = Some((cur_row, visible_cols[cur_col_pos]));
+                self.cell_edit = Some(InlineEditState::from_cell(
+                    cur_row,
+                    visible_cols[cur_col_pos],
+                    val,
+                ));
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -3351,7 +3470,6 @@ impl RootView {
                                     let is_edited =
                                         pending_clone.updated_cells.contains_key(&(r_idx, c_idx));
                                     let is_sel = selected_cell == Some((r_idx, c_idx));
-                                    let cell_val = cell.clone();
                                     let entity_clone = entity.clone();
 
                                     div()
@@ -3386,6 +3504,7 @@ impl RootView {
                                             entity_clone.update(cx, |this, cx| {
                                                 this.grid_filter_focused = false;
                                                 this.editor_focused = false;
+                                                this.cell_edit = None;
                                                 if let Some(WorkspaceTab::TableData {
                                                     selected_cell,
                                                     ..
@@ -3393,9 +3512,6 @@ impl RootView {
                                                 {
                                                     *selected_cell = Some((r_idx, c_idx));
                                                 }
-                                                this.cell_edit = Some(InlineEditState::from_cell(
-                                                    r_idx, c_idx, &cell_val,
-                                                ));
                                                 cx.notify();
                                             });
                                         })
@@ -3404,8 +3520,8 @@ impl RootView {
                         })
                         .collect()
                 })
-                .flex_1()
-                .w_full()
+                .track_scroll(&self.grid_scroll_handle)
+                .size_full()
                 .into_any_element()
             }
         };
@@ -3414,6 +3530,7 @@ impl RootView {
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_hidden()
             .bg(palette.background)
             .flex()
             .flex_col()
@@ -3828,8 +3945,17 @@ impl RootView {
                             )
                     })),
             )
-            // Área virtualizada
-            .child(div().flex_1().min_h_0().w_full().flex().flex_col().child(list_element))
+            // Área virtualizada com scroll Y explícito
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(list_element),
+            )
             // Barra de edição inline + Inspetor de Valor (JSON/texto/NULL)
             .child(
                 div()
@@ -3919,12 +4045,47 @@ impl RootView {
                                             .child("Aplicar"),
                                     )
                                     .into_any_element(),
-                                (None, Some((col_name, ty, pretty, _))) => div()
+                                (None, Some((col_name, ty, pretty, cell_val))) => div()
                                     .flex_1()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(palette.text_secondary)
-                                    .child(format!("{col_name} ({ty}): {pretty}"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_xs()
+                                            .truncate()
+                                            .text_color(palette.text_secondary)
+                                            .child(format!("{col_name} ({ty}): {pretty}")),
+                                    )
+                                    .when_some(selected_cell, |s, (r_idx, c_idx)| {
+                                        let cv = cell_val.clone();
+                                        s.child(
+                                            div()
+                                                .id("dg-edit-cell-btn")
+                                                .px_2()
+                                                .py(px(3.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(palette.primary)
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .text_color(palette.primary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.grid_filter_focused = false;
+                                                    this.editor_focused = false;
+                                                    this.cell_edit = Some(
+                                                        InlineEditState::from_cell(
+                                                            r_idx, c_idx, &cv,
+                                                        ),
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child("Editar (Enter)"),
+                                        )
+                                    })
                                     .into_any_element(),
                                 _ => div()
                                     .text_xs()
@@ -4622,6 +4783,10 @@ impl RootView {
         }
 
         div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_1()
@@ -4638,6 +4803,8 @@ impl RootView {
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
                     .border_1()
                     .border_color(palette.border)
                     .rounded(px(4.0))
@@ -4686,51 +4853,61 @@ impl RootView {
                         let rows_clone = res.rows.clone();
                         let row_count = rows_clone.len();
                         let palette_copy = *palette;
-                        div().h(px(120.0)).w_full().flex().flex_col().child(
-                            uniform_list("sql-results-virtual-list", row_count, move |range, _, _| {
-                                range
-                                    .map(|r_idx| {
-                                        let row = &rows_clone[r_idx];
-                                        div()
-                                            .h(px(24.0))
-                                            .w_full()
-                                            .border_b_1()
-                                            .border_color(palette_copy.surface_elevated)
-                                            .bg(if r_idx % 2 == 1 {
-                                                palette_copy.background
-                                            } else {
-                                                palette_copy.surface
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .w(px(38.0))
-                                                    .px_2()
-                                                    .text_xs()
-                                                    .text_color(palette_copy.text_secondary)
-                                                    .child(format!("{}", r_idx + 1)),
-                                            )
-                                            .children(row.iter().map(|cell| {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(110.0))
-                                                    .px_2()
-                                                    .text_xs()
-                                                    .truncate()
-                                                    .text_color(if cell.is_null() {
-                                                        palette_copy.warning
-                                                    } else {
-                                                        palette_copy.text_primary
-                                                    })
-                                                    .child(cell.display_text())
-                                            }))
-                                    })
-                                    .collect()
-                            })
+                        div()
                             .flex_1()
-                            .w_full(),
-                        )
+                            .min_h(px(90.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                uniform_list(
+                                    "sql-results-virtual-list",
+                                    row_count,
+                                    move |range, _, _| {
+                                        range
+                                            .map(|r_idx| {
+                                                let row = &rows_clone[r_idx];
+                                                div()
+                                                    .h(px(24.0))
+                                                    .w_full()
+                                                    .border_b_1()
+                                                    .border_color(palette_copy.surface_elevated)
+                                                    .bg(if r_idx % 2 == 1 {
+                                                        palette_copy.background
+                                                    } else {
+                                                        palette_copy.surface
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .w(px(38.0))
+                                                            .px_2()
+                                                            .text_xs()
+                                                            .text_color(palette_copy.text_secondary)
+                                                            .child(format!("{}", r_idx + 1)),
+                                                    )
+                                                    .children(row.iter().map(|cell| {
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w(px(110.0))
+                                                            .px_2()
+                                                            .text_xs()
+                                                            .truncate()
+                                                            .text_color(if cell.is_null() {
+                                                                palette_copy.warning
+                                                            } else {
+                                                                palette_copy.text_primary
+                                                            })
+                                                            .child(cell.display_text())
+                                                    }))
+                                            })
+                                            .collect()
+                                    },
+                                )
+                                .size_full(),
+                            )
                     }),
             )
             .into_any_element()
@@ -4898,8 +5075,14 @@ impl RootView {
                 div()
                     .id("bottom-panel-scroll")
                     .flex_1()
+                    .min_h_0()
                     .p_3()
-                    .overflow_y_scroll()
+                    .when(active_tab != BottomPanelTab::Results, |s| {
+                        s.overflow_y_scroll()
+                    })
+                    .when(active_tab == BottomPanelTab::Results, |s| {
+                        s.overflow_hidden()
+                    })
                     .flex()
                     .flex_col()
                     .gap_1()
