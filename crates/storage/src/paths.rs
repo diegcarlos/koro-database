@@ -29,4 +29,14 @@ impl AppPaths {
     pub fn settings_file(&self) -> PathBuf {
         self.config_dir.join("settings.json")
     }
+
+    /// Caminho completo do arquivo JSON de conexões (sem senhas).
+    pub fn connections_file(&self) -> PathBuf {
+        self.config_dir.join("connections.json")
+    }
+
+    /// Caminho completo do cofre local restrito (`0o600`) de credenciais.
+    pub fn secrets_file(&self) -> PathBuf {
+        self.config_dir.join("secrets.json")
+    }
 }

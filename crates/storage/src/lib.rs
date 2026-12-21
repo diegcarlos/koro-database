@@ -1,16 +1,24 @@
 //! Camada de persistência local do RustDBeaver.
 
+pub mod connections_store;
 pub mod paths;
+pub mod secret_store;
 pub mod settings_store;
 
+pub use connections_store::{ConnectionsStore, JsonConnectionsStore};
 pub use paths::AppPaths;
+pub use secret_store::LocalSecretStore;
 pub use settings_store::{JsonSettingsStore, SettingsStore};
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use rust_dbeaver_core::{AppSettings, BottomPanelTab, SIDEBAR_WIDTH_MAX, ThemeMode};
+    use rust_dbeaver_core::{
+        AppSettings, BottomPanelTab, ConnectionProfile, ConnectionsConfig, SIDEBAR_WIDTH_MAX,
+        SecretStore, ThemeMode,
+    };
+    use uuid::Uuid;
 
     use super::*;
 
@@ -68,5 +76,55 @@ mod tests {
         fs::write(paths.settings_file(), "{ invalid json").unwrap();
         let result = store.load();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn saves_exports_and_imports_connections_without_passwords() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let store = JsonConnectionsStore::new(&paths);
+
+        let mut profile = ConnectionProfile::new_postgres_default();
+        profile.name = "Dev PG".into();
+        let config = ConnectionsConfig {
+            folders: vec![],
+            profiles: vec![profile.clone()],
+            history: vec![],
+        };
+
+        store.save(&config).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].name, "Dev PG");
+
+        let export_path = dir.path().join("exported.json");
+        store.export_to_path(&config, &export_path).unwrap();
+        let imported = store.import_from_path(&export_path).unwrap();
+        assert_eq!(imported, config);
+    }
+
+    #[test]
+    fn local_secret_store_roundtrip_and_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let store = LocalSecretStore::new(&paths);
+        let id = Uuid::new_v4();
+
+        assert_eq!(store.get_password(id).unwrap(), None);
+        store.set_password(id, "super-secret-pg").unwrap();
+        assert_eq!(
+            store.get_password(id).unwrap().as_deref(),
+            Some("super-secret-pg")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        store.delete_password(id).unwrap();
+        assert_eq!(store.get_password(id).unwrap(), None);
     }
 }

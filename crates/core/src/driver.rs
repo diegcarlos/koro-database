@@ -1,8 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use uuid::Uuid;
+
 use crate::capabilities::DatabaseCapabilities;
-use crate::connection::DriverKind;
+use crate::connection::{ConnectionProfile, ConnectionTestResult, DriverKind};
+use crate::error::CoreError;
+use crate::metadata::{MetadataNode, MetadataPath};
 
 /// Metadados descritivos de um driver registrado no sistema.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,10 +19,27 @@ pub struct DriverDescriptor {
     pub capabilities: DatabaseCapabilities,
 }
 
+/// Sessão ativa e autenticada contra um servidor de banco de dados.
+#[async_trait]
+pub trait DatabaseSession: Send + Sync {
+    /// Identificador do perfil de conexão dono desta sessão.
+    fn profile_id(&self) -> Uuid;
+
+    /// Versão reportada pelo servidor após o handshake inicial.
+    fn server_version(&self) -> &str;
+
+    /// Verifica se a conexão continua ativa.
+    async fn ping(&self) -> Result<(), CoreError>;
+
+    /// Lista os filhos sob demanda para um nó da árvore de metadados.
+    async fn list_children(&self, path: &MetadataPath) -> Result<Vec<MetadataNode>, CoreError>;
+
+    /// Encerra a sessão e libera recursos de rede.
+    async fn close(&self) -> Result<(), CoreError>;
+}
+
 /// Contrato base que todo SGBD deve implementar para se integrar ao núcleo.
-///
-/// Nas próximas fases esta trait receberá métodos assíncronos de conexão,
-/// execução de queries e introspecção de metadados.
+#[async_trait]
 pub trait DatabaseDriver: Send + Sync {
     /// Identificador único estável do driver (ex.: `"postgres"`).
     fn id(&self) -> &'static str;
@@ -44,6 +66,20 @@ pub trait DatabaseDriver: Send + Sync {
             capabilities: self.capabilities(),
         }
     }
+
+    /// Testa conectividade e credenciais sem manter sessão aberta.
+    async fn test_connection(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+    ) -> Result<ConnectionTestResult, CoreError>;
+
+    /// Estabelece e retorna uma sessão ativa para operações e introspecção.
+    async fn connect(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+    ) -> Result<Arc<dyn DatabaseSession>, CoreError>;
 }
 
 /// Registro extensível de drivers disponíveis na aplicação.

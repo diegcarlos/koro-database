@@ -1,0 +1,130 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rust_dbeaver_core::{
+    ConnectionProfile, ConnectionTestResult, CoreError, DatabaseSession, DriverRegistry,
+    MetadataNode, MetadataPath, SecretStore,
+};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::{Mutex, oneshot};
+use uuid::Uuid;
+
+/// Ponte assíncrona entre a thread de renderização GPUI e um runtime Tokio dedicado.
+///
+/// Todas as operações de rede, autenticação e introspecção de banco executam
+/// exclusivamente no runtime interno, evitando qualquer bloqueio da UI.
+pub struct AsyncBridge {
+    runtime: Runtime,
+    registry: Arc<DriverRegistry>,
+    secrets: Arc<dyn SecretStore>,
+    sessions: Arc<Mutex<HashMap<Uuid, Arc<dyn DatabaseSession>>>>,
+}
+
+impl AsyncBridge {
+    /// Inicializa o runtime Tokio em background para operações de banco.
+    pub fn new(registry: Arc<DriverRegistry>, secrets: Arc<dyn SecretStore>) -> Self {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("rust-dbeaver-db")
+            .enable_all()
+            .build()
+            .expect("falha ao criar runtime Tokio para banco de dados");
+
+        Self {
+            runtime,
+            registry,
+            secrets,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Executa teste de conectividade no runtime Tokio sem bloquear a UI.
+    pub fn test_connection(
+        &self,
+        profile: ConnectionProfile,
+        password: Option<String>,
+    ) -> oneshot::Receiver<Result<ConnectionTestResult, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let registry = Arc::clone(&self.registry);
+
+        self.runtime.spawn(async move {
+            let result = match registry.get(profile.driver.driver_id()) {
+                Some(driver) => driver.test_connection(&profile, password.as_deref()).await,
+                None => Err(CoreError::DriverNotFound(
+                    profile.driver.driver_id().to_string(),
+                )),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Abre uma sessão real e já carrega os nós raiz (ex.: databases).
+    pub fn connect(
+        &self,
+        profile: ConnectionProfile,
+    ) -> oneshot::Receiver<Result<(String, Vec<MetadataNode>), CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let registry = Arc::clone(&self.registry);
+        let secrets = Arc::clone(&self.secrets);
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let result = async {
+                let driver = registry
+                    .get(profile.driver.driver_id())
+                    .ok_or_else(|| CoreError::DriverNotFound(profile.driver.driver_id().into()))?;
+                let password = secrets.get_password(profile.id)?;
+                let session = driver.connect(&profile, password.as_deref()).await?;
+                let version = session.server_version().to_string();
+                let roots = session.list_children(&MetadataPath::Connection).await?;
+                sessions.lock().await.insert(profile.id, session);
+                Ok((version, roots))
+            }
+            .await;
+
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Encerra e remove uma sessão ativa.
+    pub fn disconnect(&self, connection_id: Uuid) -> oneshot::Receiver<Result<(), CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.remove(&connection_id);
+            let result = match session {
+                Some(s) => s.close().await,
+                None => Ok(()),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+
+    /// Carrega sob demanda os filhos de um nó na árvore de metadados.
+    pub fn load_children(
+        &self,
+        connection_id: Uuid,
+        path: MetadataPath,
+    ) -> oneshot::Receiver<Result<Vec<MetadataNode>, CoreError>> {
+        let (tx, rx) = oneshot::channel();
+        let sessions = Arc::clone(&self.sessions);
+
+        self.runtime.spawn(async move {
+            let session = sessions.lock().await.get(&connection_id).cloned();
+            let result = match session {
+                Some(s) => s.list_children(&path).await,
+                None => Err(CoreError::Connection("Conexão não está ativa.".into())),
+            };
+            let _ = tx.send(result);
+        });
+
+        rx
+    }
+}

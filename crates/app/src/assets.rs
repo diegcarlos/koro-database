@@ -25,6 +25,23 @@ pub enum IconName {
     Moon,
     LayoutLeft,
     LayoutBottom,
+    ArrowRight,
+    ArrowDown,
+    Star,
+    StarFill,
+    Edit,
+    FileCopy,
+    Plug,
+    Plug2,
+    Lock,
+    ShieldCheck,
+    Eye,
+    Functions,
+    ListOrdered,
+    Flashlight,
+    User,
+    Key,
+    Filter,
 }
 
 impl IconName {
@@ -50,6 +67,23 @@ impl IconName {
             Self::Moon => "icons/remix/moon-line.svg",
             Self::LayoutLeft => "icons/remix/layout-left-line.svg",
             Self::LayoutBottom => "icons/remix/layout-bottom-line.svg",
+            Self::ArrowRight => "icons/remix/arrow-right-s-line.svg",
+            Self::ArrowDown => "icons/remix/arrow-down-s-line.svg",
+            Self::Star => "icons/remix/star-line.svg",
+            Self::StarFill => "icons/remix/star-fill.svg",
+            Self::Edit => "icons/remix/edit-line.svg",
+            Self::FileCopy => "icons/remix/file-copy-line.svg",
+            Self::Plug => "icons/remix/plug-line.svg",
+            Self::Plug2 => "icons/remix/plug-2-line.svg",
+            Self::Lock => "icons/remix/lock-line.svg",
+            Self::ShieldCheck => "icons/remix/shield-check-line.svg",
+            Self::Eye => "icons/remix/eye-line.svg",
+            Self::Functions => "icons/remix/functions.svg",
+            Self::ListOrdered => "icons/remix/list-ordered.svg",
+            Self::Flashlight => "icons/remix/flashlight-line.svg",
+            Self::User => "icons/remix/user-line.svg",
+            Self::Key => "icons/remix/key-2-line.svg",
+            Self::Filter => "icons/remix/filter-3-line.svg",
         }
     }
 
@@ -73,6 +107,23 @@ impl IconName {
         Self::Moon,
         Self::LayoutLeft,
         Self::LayoutBottom,
+        Self::ArrowRight,
+        Self::ArrowDown,
+        Self::Star,
+        Self::StarFill,
+        Self::Edit,
+        Self::FileCopy,
+        Self::Plug,
+        Self::Plug2,
+        Self::Lock,
+        Self::ShieldCheck,
+        Self::Eye,
+        Self::Functions,
+        Self::ListOrdered,
+        Self::Flashlight,
+        Self::User,
+        Self::Key,
+        Self::Filter,
     ];
 }
 
@@ -82,63 +133,42 @@ pub struct RemixAssets;
 impl AssetSource for RemixAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
-            "icons/remix/add-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/add-line.svg"))
-            }
-            "icons/remix/close-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/close-line.svg"))
-            }
-            "icons/remix/refresh-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/refresh-line.svg"))
-            }
-            "icons/remix/search-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/search-line.svg"))
-            }
-            "icons/remix/settings-3-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/settings-3-line.svg"))
-            }
-            "icons/remix/delete-bin-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/delete-bin-line.svg"))
-            }
-            "icons/remix/database-2-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/database-2-line.svg"))
-            }
-            "icons/remix/play-fill.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/play-fill.svg"))
-            }
-            "icons/remix/stop-fill.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/stop-fill.svg"))
-            }
-            "icons/remix/file-code-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/file-code-line.svg"))
-            }
-            "icons/remix/folder-3-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/folder-3-line.svg"))
-            }
-            "icons/remix/table-2.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/table-2.svg"))
-            }
-            "icons/remix/terminal-box-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/terminal-box-line.svg"))
-            }
-            "icons/remix/command-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/command-line.svg"))
-            }
-            "icons/remix/message-2-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/message-2-line.svg"))
-            }
-            "icons/remix/sun-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/sun-line.svg"))
-            }
-            "icons/remix/moon-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/moon-line.svg"))
-            }
-            "icons/remix/layout-left-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/layout-left-line.svg"))
-            }
-            "icons/remix/layout-bottom-line.svg" => {
-                Some(include_bytes!("../../../assets/icons/remix/layout-bottom-line.svg"))
-            }
+            "icons/remix/add-line.svg" => Some(include_bytes!("../../../assets/icons/remix/add-line.svg")),
+            "icons/remix/close-line.svg" => Some(include_bytes!("../../../assets/icons/remix/close-line.svg")),
+            "icons/remix/refresh-line.svg" => Some(include_bytes!("../../../assets/icons/remix/refresh-line.svg")),
+            "icons/remix/search-line.svg" => Some(include_bytes!("../../../assets/icons/remix/search-line.svg")),
+            "icons/remix/settings-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/settings-3-line.svg")),
+            "icons/remix/delete-bin-line.svg" => Some(include_bytes!("../../../assets/icons/remix/delete-bin-line.svg")),
+            "icons/remix/database-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/database-2-line.svg")),
+            "icons/remix/play-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/play-fill.svg")),
+            "icons/remix/stop-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/stop-fill.svg")),
+            "icons/remix/file-code-line.svg" => Some(include_bytes!("../../../assets/icons/remix/file-code-line.svg")),
+            "icons/remix/folder-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/folder-3-line.svg")),
+            "icons/remix/table-2.svg" => Some(include_bytes!("../../../assets/icons/remix/table-2.svg")),
+            "icons/remix/terminal-box-line.svg" => Some(include_bytes!("../../../assets/icons/remix/terminal-box-line.svg")),
+            "icons/remix/command-line.svg" => Some(include_bytes!("../../../assets/icons/remix/command-line.svg")),
+            "icons/remix/message-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/message-2-line.svg")),
+            "icons/remix/sun-line.svg" => Some(include_bytes!("../../../assets/icons/remix/sun-line.svg")),
+            "icons/remix/moon-line.svg" => Some(include_bytes!("../../../assets/icons/remix/moon-line.svg")),
+            "icons/remix/layout-left-line.svg" => Some(include_bytes!("../../../assets/icons/remix/layout-left-line.svg")),
+            "icons/remix/layout-bottom-line.svg" => Some(include_bytes!("../../../assets/icons/remix/layout-bottom-line.svg")),
+            "icons/remix/arrow-right-s-line.svg" => Some(include_bytes!("../../../assets/icons/remix/arrow-right-s-line.svg")),
+            "icons/remix/arrow-down-s-line.svg" => Some(include_bytes!("../../../assets/icons/remix/arrow-down-s-line.svg")),
+            "icons/remix/star-line.svg" => Some(include_bytes!("../../../assets/icons/remix/star-line.svg")),
+            "icons/remix/star-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/star-fill.svg")),
+            "icons/remix/edit-line.svg" => Some(include_bytes!("../../../assets/icons/remix/edit-line.svg")),
+            "icons/remix/file-copy-line.svg" => Some(include_bytes!("../../../assets/icons/remix/file-copy-line.svg")),
+            "icons/remix/plug-line.svg" => Some(include_bytes!("../../../assets/icons/remix/plug-line.svg")),
+            "icons/remix/plug-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/plug-2-line.svg")),
+            "icons/remix/lock-line.svg" => Some(include_bytes!("../../../assets/icons/remix/lock-line.svg")),
+            "icons/remix/shield-check-line.svg" => Some(include_bytes!("../../../assets/icons/remix/shield-check-line.svg")),
+            "icons/remix/eye-line.svg" => Some(include_bytes!("../../../assets/icons/remix/eye-line.svg")),
+            "icons/remix/functions.svg" => Some(include_bytes!("../../../assets/icons/remix/functions.svg")),
+            "icons/remix/list-ordered.svg" => Some(include_bytes!("../../../assets/icons/remix/list-ordered.svg")),
+            "icons/remix/flashlight-line.svg" => Some(include_bytes!("../../../assets/icons/remix/flashlight-line.svg")),
+            "icons/remix/user-line.svg" => Some(include_bytes!("../../../assets/icons/remix/user-line.svg")),
+            "icons/remix/key-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/key-2-line.svg")),
+            "icons/remix/filter-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/filter-3-line.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))

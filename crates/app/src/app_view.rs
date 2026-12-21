@@ -1,15 +1,23 @@
+use std::sync::Arc;
+
 use gpui::{
-    Context, FocusHandle, MouseButton, MouseMoveEvent, MouseUpEvent, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    SharedString, Window, div, prelude::*, px,
 };
-use rust_dbeaver_core::{AppState, BottomPanelTab, LogLevel, ThemeMode, WorkspaceTab};
-use rust_dbeaver_storage::{JsonSettingsStore, SettingsStore};
+use rust_dbeaver_core::{
+    AppState, BottomPanelTab, ConnectionProfile, LogLevel, MetadataNode, MetadataNodeKind,
+    MetadataPath, SecretStore, SslMode, ThemeMode, WorkspaceTab,
+};
+use rust_dbeaver_storage::{ConnectionsStore, JsonConnectionsStore, JsonSettingsStore, SettingsStore};
+use uuid::Uuid;
 
 use crate::actions::{
     ClearLogs, CloseActiveTab, CloseOverlay, NewSqlTab, Quit, ToggleBottomPanel,
     ToggleCommandPalette, ToggleSidebar, ToggleTheme,
 };
 use crate::assets::{IconName, icon};
+use crate::bridge::AsyncBridge;
+use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::theme::ThemePalette;
 
 /// Menus disponíveis na barra superior.
@@ -67,10 +75,11 @@ struct ResizeState {
     start_size: f32,
 }
 
-/// Ações listadas na Command Palette (`Ctrl+Shift+P`).
+/// Comandos executáveis via menus, toolbar, atalhos ou Command Palette.
 #[derive(Debug, Clone, Copy)]
 enum PaletteCommand {
     OpenCommandPalette,
+    NewConnection,
     NewSqlTab,
     CloseActiveTab,
     ToggleSidebar,
@@ -83,7 +92,6 @@ enum PaletteCommand {
     Quit,
 }
 
-/// Entrada visível no dropdown de menu superior.
 struct MenuEntry {
     label: &'static str,
     shortcut: &'static str,
@@ -98,24 +106,33 @@ enum MenuEntryAction {
 
 /// View raiz do aplicativo desktop em GPUI.
 ///
-/// Responsável exclusivamente pela apresentação, interação e sincronização do
-/// estado visual com o `AppState` (domínio puro) e `JsonSettingsStore`.
+/// Apresenta o estado mantido em `AppState` e delega toda operação de rede,
+/// autenticação e introspecção de metadados ao `AsyncBridge` (runtime Tokio).
 pub struct RootView {
     state: AppState,
     settings_store: JsonSettingsStore,
+    connections_store: JsonConnectionsStore,
+    secret_store: Arc<dyn SecretStore>,
+    bridge: Arc<AsyncBridge>,
     focus_handle: FocusHandle,
     open_menu: Option<MenuKind>,
     command_palette_open: bool,
+    connection_dialog: Option<ConnectionDialogState>,
+    filter_focused: bool,
     resize: Option<ResizeState>,
     persistence_status: SharedString,
 }
 
 impl RootView {
-    /// Cria a view raiz, foca o container principal para atalhos e registra o status inicial.
+    /// Cria a view raiz, foca o container principal para atalhos e registra avisos iniciais.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         state: AppState,
         settings_store: JsonSettingsStore,
-        load_warning: Option<String>,
+        connections_store: JsonConnectionsStore,
+        secret_store: Arc<dyn SecretStore>,
+        bridge: Arc<AsyncBridge>,
+        load_warnings: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -125,27 +142,29 @@ impl RootView {
         let mut view = Self {
             state,
             settings_store,
+            connections_store,
+            secret_store,
+            bridge,
             focus_handle,
             open_menu: None,
             command_palette_open: false,
+            connection_dialog: None,
+            filter_focused: false,
             resize: None,
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
 
-        if let Some(warning) = load_warning {
+        for warning in load_warnings {
             view.state.push_log(LogLevel::Warning, "storage", warning);
-            view.persistence_status = SharedString::from("Fallback padrão (erro ao ler JSON)");
+            view.persistence_status = SharedString::from("Aviso ao carregar dados locais");
         }
 
         view
     }
 
-    /// Persiste as configurações atuais em disco e atualiza o feedback na Status Bar.
     fn persist_settings(&mut self) {
         match self.settings_store.save(&self.state.settings) {
-            Ok(()) => {
-                self.persistence_status = SharedString::from("Configurações salvas");
-            }
+            Ok(()) => self.persistence_status = SharedString::from("Configurações salvas"),
             Err(err) => {
                 self.state
                     .push_log(LogLevel::Error, "storage", err.to_string());
@@ -154,7 +173,404 @@ impl RootView {
         }
     }
 
-    /// Executa um comando da Fase 1 a partir de menus, toolbar, atalhos ou Command Palette.
+    fn persist_connections(&mut self) {
+        if let Err(err) = self.connections_store.save(&self.state.connections_config()) {
+            self.state
+                .push_log(LogLevel::Error, "storage", err.to_string());
+            self.persistence_status = SharedString::from("Erro ao salvar conexões");
+        } else {
+            self.persistence_status = SharedString::from("Conexões salvas");
+        }
+    }
+
+    fn open_new_connection_dialog(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.command_palette_open = false;
+        self.filter_focused = false;
+        self.connection_dialog = Some(ConnectionDialogState::new_postgres());
+        cx.notify();
+    }
+
+    fn open_edit_connection_dialog(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(profile) = self.state.connections.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        let password = match self.secret_store.get_password(id) {
+            Ok(pwd) => pwd,
+            Err(err) => {
+                self.state
+                    .push_log(LogLevel::Warning, "security", err.to_string());
+                None
+            }
+        };
+        self.open_menu = None;
+        self.command_palette_open = false;
+        self.filter_focused = false;
+        self.connection_dialog = Some(ConnectionDialogState::from_profile(&profile, password));
+        cx.notify();
+    }
+
+    fn submit_connection_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.connection_dialog.clone() else {
+            return;
+        };
+        match dialog.build_profile() {
+            Ok(profile) => {
+                let id = profile.id;
+                if let Some(pwd) = dialog.password_opt() {
+                    if let Err(err) = self.secret_store.set_password(id, &pwd) {
+                        if let Some(d) = self.connection_dialog.as_mut() {
+                            d.error_message = Some(err.to_string());
+                        }
+                        cx.notify();
+                        return;
+                    }
+                } else {
+                    let _ = self.secret_store.delete_password(id);
+                }
+
+                self.state.upsert_connection(profile);
+                self.persist_connections();
+                self.connection_dialog = None;
+                cx.notify();
+            }
+            Err(msg) => {
+                if let Some(d) = self.connection_dialog.as_mut() {
+                    d.error_message = Some(msg);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn test_connection_from_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.connection_dialog.as_mut() else {
+            return;
+        };
+        let profile = match dialog.build_profile() {
+            Ok(p) => p,
+            Err(msg) => {
+                dialog.error_message = Some(msg);
+                cx.notify();
+                return;
+            }
+        };
+        let password = dialog.password_opt();
+        dialog.error_message = None;
+        dialog.test_feedback = None;
+        dialog.testing = true;
+
+        let rx = self.bridge.test_connection(profile, password);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(dialog) = this.connection_dialog.as_mut() {
+                    dialog.testing = false;
+                    match outcome {
+                        Ok(Ok(res)) => {
+                            let short_ver = res
+                                .server_version
+                                .split(',')
+                                .next()
+                                .unwrap_or(&res.server_version)
+                                .to_string();
+                            dialog.test_feedback = Some((
+                                true,
+                                format!("Conectado em {} ms · {}", res.elapsed_ms, short_ver),
+                            ));
+                            this.state.push_log(
+                                LogLevel::Info,
+                                "postgres",
+                                format!("Teste bem-sucedido ({} ms): {short_ver}", res.elapsed_ms),
+                            );
+                        }
+                        Ok(Err(err)) => {
+                            dialog.test_feedback = Some((false, err.to_string()));
+                            this.state
+                                .push_log(LogLevel::Error, "postgres", format!("Teste falhou: {err}"));
+                        }
+                        Err(_) => {
+                            dialog.test_feedback =
+                                Some((false, "Falha interna no canal assíncrono.".into()));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn connect_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.state.connecting_ids.contains(&id) {
+            return;
+        }
+        let Some(profile) = self.state.connections.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+
+        self.state.mark_connecting(id);
+        self.state.push_log(
+            LogLevel::Info,
+            "connections",
+            format!("Conectando a '{}' ({})...", profile.name, profile.endpoint_label()),
+        );
+        let rx = self.bridge.connect(profile);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok((version, roots))) => {
+                        let short_ver = version
+                            .split(',')
+                            .next()
+                            .unwrap_or(&version)
+                            .to_string();
+                        this.state.mark_connected(id, short_ver.clone());
+                        this.state.set_connection_roots(id, roots);
+                        this.state
+                            .record_connection_history(id, true, short_ver.clone());
+                        this.state.push_log(
+                            LogLevel::Info,
+                            "connections",
+                            format!("Conectado com sucesso: {short_ver}"),
+                        );
+                        this.persist_connections();
+                    }
+                    Ok(Err(err)) => {
+                        this.state.mark_disconnected(id);
+                        this.state
+                            .record_connection_history(id, false, err.to_string());
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "connections",
+                            format!("Falha ao conectar: {err}"),
+                        );
+                        this.state.select_bottom_tab(BottomPanelTab::Logs);
+                        this.persist_connections();
+                    }
+                    Err(_) => {
+                        this.state.mark_disconnected(id);
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "connections",
+                            "Canal assíncrono encerrado inesperadamente.",
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn disconnect_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let rx = self.bridge.disconnect(id);
+        self.state.mark_disconnected(id);
+        self.state
+            .push_log(LogLevel::Info, "connections", "Conexão encerrada.");
+        cx.notify();
+
+        cx.spawn(async move |_this, _cx| {
+            let _ = rx.await;
+        })
+        .detach();
+    }
+
+    fn delete_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.state.connected_ids.contains(&id) {
+            self.disconnect_profile(id, cx);
+        }
+        let _ = self.secret_store.delete_password(id);
+        self.state.delete_connection(id);
+        self.persist_connections();
+        cx.notify();
+    }
+
+    fn duplicate_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(copy) = self.state.duplicate_connection(id) {
+            if let Ok(Some(pwd)) = self.secret_store.get_password(id) {
+                let _ = self.secret_store.set_password(copy.id, &pwd);
+            }
+            self.persist_connections();
+            cx.notify();
+        }
+    }
+
+    fn refresh_connection_metadata(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if !self.state.connected_ids.contains(&id) {
+            self.connect_profile(id, cx);
+            return;
+        }
+        let rx = self.bridge.load_children(id, MetadataPath::Connection);
+        self.state
+            .push_log(LogLevel::Info, "navigator", "Atualizando metadados...");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(roots)) => {
+                        this.state.set_connection_roots(id, roots);
+                        this.state
+                            .push_log(LogLevel::Info, "navigator", "Metadados atualizados.");
+                    }
+                    Ok(Err(err)) => {
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "navigator",
+                            format!("Erro ao atualizar metadados: {err}"),
+                        );
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_or_load_node(
+        &mut self,
+        connection_id: Uuid,
+        node_id: String,
+        path: MetadataPath,
+        loaded: bool,
+        loading: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if loading || matches!(path, MetadataPath::Leaf) {
+            return;
+        }
+        if loaded {
+            self.state.toggle_node_expanded(connection_id, &node_id);
+            cx.notify();
+            return;
+        }
+
+        self.state.set_node_loading(connection_id, &node_id, true);
+        let rx = self.bridge.load_children(connection_id, path);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(children)) => {
+                        this.state
+                            .set_node_children(connection_id, &node_id, children);
+                    }
+                    Ok(Err(err)) => {
+                        this.state.set_node_loading(connection_id, &node_id, false);
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "navigator",
+                            format!("Erro ao expandir nó: {err}"),
+                        );
+                        this.state.select_bottom_tab(BottomPanelTab::Logs);
+                    }
+                    Err(_) => {
+                        this.state.set_node_loading(connection_id, &node_id, false);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+
+        if self.connection_dialog.is_some() {
+            if key == "escape" {
+                self.connection_dialog = None;
+                cx.notify();
+                return;
+            }
+            if key == "tab" {
+                if let Some(dialog) = self.connection_dialog.as_mut() {
+                    dialog.active_field = if mods.shift {
+                        dialog.active_field.prev()
+                    } else {
+                        dialog.active_field.next()
+                    };
+                }
+                cx.notify();
+                return;
+            }
+            if key == "enter" {
+                self.submit_connection_dialog(cx);
+                return;
+            }
+            if key == "backspace" {
+                if let Some(dialog) = self.connection_dialog.as_mut() {
+                    dialog.active_value_mut().pop();
+                    dialog.error_message = None;
+                }
+                cx.notify();
+                return;
+            }
+            if !mods.control
+                && !mods.alt
+                && !mods.platform
+                && let Some(ch) = &event.keystroke.key_char
+                && !ch.is_empty()
+                && !ch.chars().any(|c| c.is_control())
+            {
+                if let Some(dialog) = self.connection_dialog.as_mut() {
+                    if matches!(dialog.active_field, ConnectionField::Port | ConnectionField::Timeout)
+                        && !ch.chars().all(|c| c.is_ascii_digit())
+                    {
+                        return;
+                    }
+                    dialog.active_value_mut().push_str(ch);
+                    dialog.error_message = None;
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        if self.filter_focused {
+            if key == "escape" {
+                self.filter_focused = false;
+                cx.notify();
+                return;
+            }
+            if key == "backspace" {
+                let mut current = self.state.navigator_filter.clone();
+                current.pop();
+                self.state.set_navigator_filter(current);
+                cx.notify();
+                return;
+            }
+            if !mods.control
+                && !mods.alt
+                && !mods.platform
+                && let Some(ch) = &event.keystroke.key_char
+                && !ch.is_empty()
+                && !ch.chars().any(|c| c.is_control())
+            {
+                let mut current = self.state.navigator_filter.clone();
+                current.push_str(ch);
+                self.state.set_navigator_filter(current);
+                cx.notify();
+            }
+        }
+    }
+
     fn execute_command(&mut self, command: PaletteCommand, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.command_palette_open = false;
@@ -162,6 +578,10 @@ impl RootView {
         match command {
             PaletteCommand::OpenCommandPalette => {
                 self.command_palette_open = true;
+            }
+            PaletteCommand::NewConnection => {
+                self.open_new_connection_dialog(cx);
+                return;
             }
             PaletteCommand::NewSqlTab => {
                 self.state.open_sql_tab();
@@ -204,7 +624,6 @@ impl RootView {
         cx.notify();
     }
 
-    /// Registra honestamente um recurso planejado para fase futura e exibe no painel de Logs.
     fn notify_future_feature(
         &mut self,
         phase: &'static str,
@@ -254,9 +673,153 @@ impl RootView {
         }
     }
 
+    fn node_icon(kind: MetadataNodeKind) -> IconName {
+        match kind {
+            MetadataNodeKind::Connection | MetadataNodeKind::Database => IconName::Database,
+            MetadataNodeKind::Schema | MetadataNodeKind::Folder => IconName::Folder,
+            MetadataNodeKind::Table => IconName::Table,
+            MetadataNodeKind::View | MetadataNodeKind::MaterializedView => IconName::Eye,
+            MetadataNodeKind::Column | MetadataNodeKind::Sequence => IconName::ListOrdered,
+            MetadataNodeKind::Index | MetadataNodeKind::Trigger => IconName::Flashlight,
+            MetadataNodeKind::PrimaryKey | MetadataNodeKind::ForeignKey => IconName::Key,
+            MetadataNodeKind::Constraint => IconName::Lock,
+            MetadataNodeKind::Function | MetadataNodeKind::Procedure => IconName::Functions,
+            MetadataNodeKind::Event => IconName::Flashlight,
+            MetadataNodeKind::Role | MetadataNodeKind::User => IconName::User,
+            MetadataNodeKind::Extension => IconName::Plug,
+        }
+    }
+
+    fn render_metadata_node(
+        &self,
+        node: &MetadataNode,
+        depth: usize,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let indent = px(10.0 + (depth as f32) * 14.0);
+        let conn_id = node.connection_id;
+        let node_id = node.id.clone();
+        let node_path = node.path.clone();
+        let loaded = node.loaded;
+        let loading = node.loading;
+        let expanded = node.expanded;
+        let has_children = node.has_children;
+        let name = node.name.clone();
+        let detail = node.detail.clone();
+        let kind_icon = Self::node_icon(node.kind);
+
+        let chevron = if has_children {
+            Some(if expanded {
+                IconName::ArrowDown
+            } else {
+                IconName::ArrowRight
+            })
+        } else {
+            None
+        };
+
+        let mut container = div().flex().flex_col().child(
+            div()
+                .id(SharedString::from(format!("node-{node_id}")))
+                .pl(indent)
+                .pr_2()
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|h| h.bg(palette.surface_elevated))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter_focused = false;
+                    this.toggle_or_load_node(
+                        conn_id,
+                        node_id.clone(),
+                        node_path.clone(),
+                        loaded,
+                        loading,
+                        cx,
+                    );
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .when_some(chevron, |s, ch| {
+                            s.child(icon(ch, 12.0, palette.text_secondary))
+                        })
+                        .when(chevron.is_none(), |s| s.child(div().w(px(12.0))))
+                        .child(icon(
+                            kind_icon,
+                            13.0,
+                            match node.kind {
+                                MetadataNodeKind::Database
+                                | MetadataNodeKind::Table
+                                | MetadataNodeKind::PrimaryKey => palette.primary,
+                                MetadataNodeKind::ForeignKey => palette.warning,
+                                _ => palette.text_secondary,
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .truncate()
+                                .child(name),
+                        ),
+                )
+                .when(loading, |s| {
+                    s.child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.primary)
+                            .child("Carregando..."),
+                    )
+                })
+                .when(!loading && detail.is_some(), |s| {
+                    s.child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(detail.unwrap_or_default()),
+                    )
+                }),
+        );
+
+        if expanded {
+            if node.children.is_empty() && loaded {
+                container = container.child(
+                    div()
+                        .pl(indent + px(26.0))
+                        .py(px(2.0))
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child("(vazio)"),
+                );
+            } else {
+                for child in &node.children {
+                    container =
+                        container.child(self.render_metadata_node(child, depth + 1, palette, cx));
+                }
+            }
+        }
+
+        container.into_any_element()
+    }
+
     fn menu_entries(menu: MenuKind) -> Vec<MenuEntry> {
         match menu {
             MenuKind::Arquivo => vec![
+                MenuEntry {
+                    label: "Nova Conexão...",
+                    shortcut: "",
+                    icon_name: IconName::Database,
+                    kind: MenuEntryAction::Command(PaletteCommand::NewConnection),
+                },
                 MenuEntry {
                     label: "Nova aba SQL",
                     shortcut: "Ctrl+T",
@@ -313,13 +876,10 @@ impl RootView {
             ],
             MenuKind::BancoDeDados => vec![
                 MenuEntry {
-                    label: "Nova Conexão [Fase 2]",
+                    label: "Nova Conexão PostgreSQL...",
                     shortcut: "",
                     icon_name: IconName::Database,
-                    kind: MenuEntryAction::FutureFeature {
-                        phase: "Fase 2",
-                        name: "Nova Conexão",
-                    },
+                    kind: MenuEntryAction::Command(PaletteCommand::NewConnection),
                 },
                 MenuEntry {
                     label: "Executar SQL [Fase 3]",
@@ -420,6 +980,7 @@ impl RootView {
                             .when(is_open, |s| s.bg(palette.primary))
                             .when(!is_open, |s| s.hover(|h| h.bg(palette.surface_elevated)))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_focused = false;
                                 this.open_menu = if this.open_menu == Some(menu) {
                                     None
                                 } else {
@@ -442,7 +1003,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(palette.text_secondary)
-                            .child("RustDBeaver · Fase 1"),
+                            .child("RustDBeaver · Fase 2"),
                     ),
             )
     }
@@ -469,7 +1030,7 @@ impl RootView {
                     .gap_2()
                     .child(
                         div()
-                            .id("tb-new-sql")
+                            .id("tb-new-conn")
                             .px_2()
                             .py_1()
                             .rounded(px(5.0))
@@ -480,13 +1041,38 @@ impl RootView {
                             .items_center()
                             .gap_1()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.execute_command(PaletteCommand::NewSqlTab, cx);
+                                this.execute_command(PaletteCommand::NewConnection, cx);
                             }))
-                            .child(icon(IconName::Add, 14.0, palette.text_on_primary))
+                            .child(icon(IconName::Plug, 14.0, palette.text_on_primary))
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_on_primary)
+                                    .child("Nova Conexão"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("tb-new-sql")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .hover(|h| h.border_color(palette.primary))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.execute_command(PaletteCommand::NewSqlTab, cx);
+                            }))
+                            .child(icon(IconName::Add, 14.0, palette.primary))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
                                     .child("Novo SQL"),
                             ),
                     )
@@ -571,31 +1157,6 @@ impl RootView {
                                     .text_color(palette.text_primary)
                                     .child("Painel"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .id("tb-new-conn")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.surface)
-                            .hover(|h| h.bg(palette.subtle_hover()))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notify_future_feature("Fase 2", "Nova Conexão", cx);
-                            }))
-                            .child(icon(IconName::Database, 14.0, palette.text_secondary))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child("Conexão [Fase 2]"),
-                            ),
                     ),
             )
             .child(
@@ -619,6 +1180,7 @@ impl RootView {
                             .gap_2()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_menu = None;
+                                this.filter_focused = false;
                                 this.command_palette_open = !this.command_palette_open;
                                 cx.notify();
                             }))
@@ -677,6 +1239,14 @@ impl RootView {
 
     fn render_sidebar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.state.settings.layout.sidebar_width;
+        let filtered: Vec<ConnectionProfile> = self
+            .state
+            .filtered_connections()
+            .into_iter()
+            .cloned()
+            .collect();
+        let fav_only = self.state.navigator_favorites_only;
+        let filter_text = self.state.navigator_filter.clone();
 
         div()
             .w(px(width))
@@ -702,125 +1272,400 @@ impl RootView {
                     )
                     .child(
                         div()
-                            .id("sb-refresh")
-                            .p(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|h| h.bg(palette.surface_elevated))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notify_future_feature(
-                                    "Fase 2",
-                                    "Atualizar metadados do banco",
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::Refresh, 13.0, palette.text_secondary)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.background)
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .items_center()
+                            .gap_1()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(icon(IconName::Database, 14.0, palette.primary))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_primary)
-                                            .child("Nenhuma conexão configurada"),
-                                    ),
+                                    .id("sb-add-conn")
+                                    .p(px(2.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(palette.surface_elevated))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_new_connection_dialog(cx);
+                                    }))
+                                    .child(icon(IconName::Add, 13.0, palette.primary)),
                             )
                             .child(
                                 div()
+                                    .id("sb-refresh")
+                                    .p(px(2.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(palette.surface_elevated))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(id) = this.state.selected_connection_id {
+                                            this.refresh_connection_metadata(id, cx);
+                                        } else {
+                                            this.state.push_log(
+                                                LogLevel::Info,
+                                                "navigator",
+                                                "Conecte-se a um banco para atualizar metadados.",
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(icon(IconName::Refresh, 13.0, palette.text_secondary)),
+                            ),
+                    ),
+            )
+            // Barra de busca e filtro de favoritos
+            .child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("sb-filter-input")
+                            .flex_1()
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if self.filter_focused {
+                                palette.primary
+                            } else {
+                                palette.border
+                            })
+                            .bg(palette.background)
+                            .cursor_text()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filter_focused = true;
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::Search, 12.0, palette.text_secondary))
+                            .child(
+                                div()
                                     .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(
-                                        "O gerenciador de conexões e a árvore lazy-loading serão conectados na Fase 2.",
-                                    ),
+                                    .truncate()
+                                    .text_color(if filter_text.is_empty() {
+                                        palette.text_secondary
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .child(if filter_text.is_empty() {
+                                        "Filtrar conexões...".to_string()
+                                    } else {
+                                        filter_text
+                                    }),
                             ),
                     )
                     .child(
                         div()
+                            .id("sb-filter-fav")
+                            .h(px(26.0))
+                            .w(px(26.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if fav_only {
+                                palette.primary
+                            } else {
+                                palette.border
+                            })
+                            .bg(if fav_only {
+                                palette.primary_tint(0.14).into()
+                            } else {
+                                palette.background
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.toggle_favorites_only();
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if fav_only {
+                                    IconName::StarFill
+                                } else {
+                                    IconName::Star
+                                },
+                                13.0,
+                                if fav_only {
+                                    palette.primary
+                                } else {
+                                    palette.text_secondary
+                                },
+                            )),
+                    ),
+            )
+            // Lista de conexões + árvore lazy
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .overflow_y_scroll()
+                    .when(filtered.is_empty(), |s| {
+                        s.child(
+                            div()
+                                .p_3()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(palette.border)
+                                .bg(palette.background)
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(icon(IconName::Filter, 13.0, palette.primary))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(palette.text_primary)
+                                                .child(if self.state.connections.is_empty() {
+                                                    "Nenhuma conexão salva"
+                                                } else {
+                                                    "Nenhum resultado para o filtro"
+                                                }),
+                                        ),
+                                )
+                                .when(self.state.connections.is_empty(), |b| {
+                                    b.child(
+                                        div()
+                                            .id("sb-empty-new-conn")
+                                            .px_2()
+                                            .py_1()
+                                            .rounded(px(4.0))
+                                            .bg(palette.primary)
+                                            .hover(|h| h.bg(palette.primary_hover))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap_1()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_new_connection_dialog(cx);
+                                            }))
+                                            .child(icon(
+                                                IconName::Add,
+                                                12.0,
+                                                palette.text_on_primary,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(palette.text_on_primary)
+                                                    .child("Criar Conexão PostgreSQL"),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
+                    .children(filtered.into_iter().map(|conn| {
+                        let id = conn.id;
+                        let is_connected = self.state.connected_ids.contains(&id);
+                        let is_connecting = self.state.connecting_ids.contains(&id);
+                        let is_fav = conn.favorite;
+                        let roots = self
+                            .state
+                            .navigator_trees
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_default();
+
+                        div()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if is_connected {
+                                palette.primary
+                            } else {
+                                palette.border
+                            })
+                            .bg(palette.background)
+                            .p_2()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap_1()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child("DRIVERS REGISTRADOS"),
-                            )
-                            .children(self.state.drivers.iter().map(|driver| {
-                                let caps = driver.capabilities.enabled_labels().join(", ");
-                                let port_text = match driver.default_port {
-                                    Some(p) => format!("Porta padrão {p}"),
-                                    None => "Arquivo/Local".to_string(),
-                                };
-                                div()
-                                    .p_2()
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .bg(palette.surface_elevated)
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .justify_between()
                                     .gap_1()
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(icon(
-                                                        IconName::Database,
-                                                        13.0,
-                                                        palette.primary,
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(palette.text_primary)
-                                                            .child(driver.display_name.clone()),
-                                                    ),
-                                            )
+                                            .gap_1()
+                                            .min_w_0()
+                                            .child(icon(
+                                                IconName::Database,
+                                                14.0,
+                                                if is_connected {
+                                                    palette.success
+                                                } else if is_connecting {
+                                                    palette.warning
+                                                } else {
+                                                    palette.text_secondary
+                                                },
+                                            ))
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(palette.text_secondary)
-                                                    .child(port_text),
+                                                    .text_color(palette.text_primary)
+                                                    .truncate()
+                                                    .child(conn.name.clone()),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(format!("Capabilities: {caps}")),
-                                    )
-                            })),
-                    ),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("fav-{id}")))
+                                                    .p(px(2.0))
+                                                    .rounded(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(palette.surface_elevated))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.state.toggle_favorite_connection(id);
+                                                        this.persist_connections();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(icon(
+                                                        if is_fav {
+                                                            IconName::StarFill
+                                                        } else {
+                                                            IconName::Star
+                                                        },
+                                                        12.0,
+                                                        if is_fav {
+                                                            palette.primary
+                                                        } else {
+                                                            palette.text_secondary
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("conn-toggle-{id}")))
+                                                    .p(px(2.0))
+                                                    .rounded(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(palette.surface_elevated))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if is_connected {
+                                                            this.disconnect_profile(id, cx);
+                                                        } else {
+                                                            this.connect_profile(id, cx);
+                                                        }
+                                                    }))
+                                                    .child(icon(
+                                                        if is_connected {
+                                                            IconName::Plug2
+                                                        } else {
+                                                            IconName::Plug
+                                                        },
+                                                        12.0,
+                                                        if is_connected {
+                                                            palette.error
+                                                        } else {
+                                                            palette.success
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("edit-{id}")))
+                                                    .p(px(2.0))
+                                                    .rounded(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(palette.surface_elevated))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_edit_connection_dialog(id, cx);
+                                                    }))
+                                                    .child(icon(
+                                                        IconName::Edit,
+                                                        12.0,
+                                                        palette.text_secondary,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("dup-{id}")))
+                                                    .p(px(2.0))
+                                                    .rounded(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(palette.surface_elevated))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.duplicate_profile(id, cx);
+                                                    }))
+                                                    .child(icon(
+                                                        IconName::FileCopy,
+                                                        12.0,
+                                                        palette.text_secondary,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("del-{id}")))
+                                                    .p(px(2.0))
+                                                    .rounded(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(palette.surface_elevated))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.delete_profile(id, cx);
+                                                    }))
+                                                    .child(icon(
+                                                        IconName::DeleteBin,
+                                                        12.0,
+                                                        palette.error,
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(conn.endpoint_label())
+                                    .child(if is_connecting {
+                                        "Conectando..."
+                                    } else if is_connected {
+                                        "Online"
+                                    } else {
+                                        "Offline"
+                                    }),
+                            )
+                            .when(is_connected && !roots.is_empty(), |s| {
+                                s.child(
+                                    div()
+                                        .pt_1()
+                                        .border_t_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .flex_col()
+                                        .children(
+                                            roots
+                                                .iter()
+                                                .map(|n| self.render_metadata_node(n, 0, palette, cx)),
+                                        ),
+                                )
+                            })
+                    })),
             )
     }
 
@@ -1021,14 +1866,14 @@ impl RootView {
                             div()
                                 .text_sm()
                                 .text_color(palette.text_primary)
-                                .child("Aba SQL pronta para receber o editor nativo"),
+                                .child("Aba SQL pronta para o editor nativo"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(palette.text_secondary)
                                 .child(
-                                    "Edição de texto real, numeração de linhas, syntax highlighting, autocomplete e execução assíncrona serão implementados na Fase 3 após a integração do driver PostgreSQL (Fase 2).",
+                                    "O editor de texto real com syntax highlighting, autocomplete, execução assíncrona e histórico de queries será implementado na Fase 3.",
                                 ),
                         ),
                 )
@@ -1049,7 +1894,7 @@ impl RootView {
             ("Ctrl+B", "Alternar Database Navigator"),
             ("Ctrl+J", "Alternar Painel Inferior"),
             ("Ctrl+Shift+T", "Alternar Tema Claro/Escuro"),
-            ("Esc", "Fechar menu ou Command Palette"),
+            ("Esc", "Fechar menu, modal ou Command Palette"),
             ("Ctrl+Q", "Encerrar aplicação"),
         ];
 
@@ -1090,15 +1935,18 @@ impl RootView {
                                 div()
                                     .text_lg()
                                     .text_color(palette.text_primary)
-                                    .child("RustDBeaver — Fundação (Fase 1)"),
+                                    .child("RustDBeaver — Conexões e PostgreSQL (Fase 2)"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_secondary)
-                                    .child(
-                                        "Workspace modular Rust + GPUI com tema laranja (#F97316), ícones Remix Icon e persistência local.",
-                                    ),
+                                    .child(format!(
+                                        "{} conexão(ões) salva(s) · {} ativa(s) · {} driver(s) registrado(s)",
+                                        self.state.connections.len(),
+                                        self.state.connected_ids.len(),
+                                        self.state.drivers.len(),
+                                    )),
                             ),
                     ),
             )
@@ -1106,41 +1954,6 @@ impl RootView {
                 div()
                     .flex()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .p_4()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.surface)
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.primary)
-                                    .child("ARQUITETURA ATIVA"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_primary)
-                                    .child("core (sem GPUI) · storage (JSON atômico) · sql · drivers/postgres · app (GPUI)"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(format!(
-                                        "Drivers registrados: {} · Tema: {} · Configs: {}",
-                                        self.state.drivers.len(),
-                                        self.state.settings.theme.label(),
-                                        self.persistence_status
-                                    )),
-                            ),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -1165,7 +1978,7 @@ impl RootView {
                                     .gap_2()
                                     .child(
                                         div()
-                                            .id("welcome-new-sql")
+                                            .id("welcome-new-conn")
                                             .px_3()
                                             .py_1()
                                             .rounded(px(5.0))
@@ -1175,13 +1988,13 @@ impl RootView {
                                             .text_xs()
                                             .text_color(palette.text_on_primary)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.execute_command(PaletteCommand::NewSqlTab, cx);
+                                                this.open_new_connection_dialog(cx);
                                             }))
-                                            .child("Abrir aba SQL"),
+                                            .child("Nova Conexão PostgreSQL"),
                                     )
                                     .child(
                                         div()
-                                            .id("welcome-toggle-theme")
+                                            .id("welcome-new-sql")
                                             .px_3()
                                             .py_1()
                                             .rounded(px(5.0))
@@ -1193,14 +2006,42 @@ impl RootView {
                                             .text_xs()
                                             .text_color(palette.text_primary)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.execute_command(
-                                                    PaletteCommand::ToggleTheme,
-                                                    cx,
-                                                );
+                                                this.execute_command(PaletteCommand::NewSqlTab, cx);
                                             }))
-                                            .child("Alternar tema"),
+                                            .child("Abrir aba SQL"),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .p_4()
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.primary)
+                                    .child("DRIVERS REGISTRADOS"),
+                            )
+                            .children(self.state.drivers.iter().map(|d| {
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .child(format!(
+                                        "{} ({}) — {}",
+                                        d.display_name,
+                                        d.default_port
+                                            .map(|p| format!("porta {p}"))
+                                            .unwrap_or_else(|| "local".into()),
+                                        d.capabilities.enabled_labels().join(", ")
+                                    ))
+                            })),
                     ),
             )
             .child(
@@ -1416,7 +2257,7 @@ impl RootView {
                             .text_xs()
                             .text_color(palette.text_secondary)
                             .child(
-                                "Sem mensagens do servidor. Mensagens e notices dos SGBDs serão exibidos aqui na Fase 2/3.",
+                                "Sem mensagens do servidor. Notices e mensagens SQL serão exibidos aqui na Fase 3.",
                             ),
                         BottomPanelTab::Logs => div()
                             .flex()
@@ -1481,15 +2322,14 @@ impl RootView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_color(palette.text_primary)
-                            .child(active_title),
-                    )
+                    .child(div().text_color(palette.text_primary).child(active_title))
                     .child(
                         div()
                             .text_color(palette.text_secondary)
-                            .child(format!("{} driver(s)", self.state.drivers.len())),
+                            .child(format!(
+                                "{} conexão(ões) ativa(s)",
+                                self.state.connected_ids.len()
+                            )),
                     )
                     .child(
                         div()
@@ -1619,8 +2459,19 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let commands = [
+            (
+                "Nova Conexão PostgreSQL",
+                "",
+                IconName::Plug,
+                PaletteCommand::NewConnection,
+            ),
             ("Nova aba SQL", "Ctrl+T", IconName::FileCode, PaletteCommand::NewSqlTab),
-            ("Fechar aba ativa", "Ctrl+W", IconName::Close, PaletteCommand::CloseActiveTab),
+            (
+                "Fechar aba ativa",
+                "Ctrl+W",
+                IconName::Close,
+                PaletteCommand::CloseActiveTab,
+            ),
             (
                 "Alternar Database Navigator",
                 "Ctrl+B",
@@ -1639,11 +2490,36 @@ impl RootView {
                 IconName::Sun,
                 PaletteCommand::ToggleTheme,
             ),
-            ("Mostrar aba Resultados", "", IconName::Table, PaletteCommand::ShowResults),
-            ("Mostrar aba Logs", "", IconName::TerminalBox, PaletteCommand::ShowLogs),
-            ("Mostrar aba Mensagens", "", IconName::Message, PaletteCommand::ShowMessages),
-            ("Limpar Logs da sessão", "", IconName::DeleteBin, PaletteCommand::ClearLogs),
-            ("Encerrar RustDBeaver", "Ctrl+Q", IconName::Stop, PaletteCommand::Quit),
+            (
+                "Mostrar aba Resultados",
+                "",
+                IconName::Table,
+                PaletteCommand::ShowResults,
+            ),
+            (
+                "Mostrar aba Logs",
+                "",
+                IconName::TerminalBox,
+                PaletteCommand::ShowLogs,
+            ),
+            (
+                "Mostrar aba Mensagens",
+                "",
+                IconName::Message,
+                PaletteCommand::ShowMessages,
+            ),
+            (
+                "Limpar Logs da sessão",
+                "",
+                IconName::DeleteBin,
+                PaletteCommand::ClearLogs,
+            ),
+            (
+                "Encerrar RustDBeaver",
+                "Ctrl+Q",
+                IconName::Stop,
+                PaletteCommand::Quit,
+            ),
         ];
 
         div()
@@ -1757,6 +2633,368 @@ impl RootView {
                     ),
             )
     }
+
+    fn render_connection_dialog(
+        &self,
+        dialog: &ConnectionDialogState,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_editing = dialog.editing_id.is_some();
+        let active_field = dialog.active_field;
+        let ssl_mode = dialog.ssl_mode;
+        let favorite = dialog.favorite;
+        let testing = dialog.testing;
+        let feedback = dialog.test_feedback.clone();
+        let error_msg = dialog.error_message.clone();
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(palette.backdrop())
+            .flex()
+            .items_center()
+            .justify_center()
+            .id("conn-dialog-backdrop")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.connection_dialog = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(520.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(palette.primary)
+                    .bg(palette.surface)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .h(px(42.0))
+                            .px_4()
+                            .border_b_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface_elevated)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(IconName::Database, 16.0, palette.primary))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(palette.text_primary)
+                                            .child(if is_editing {
+                                                "Editar Conexão PostgreSQL"
+                                            } else {
+                                                "Nova Conexão PostgreSQL"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("conn-dialog-close")
+                                    .p_1()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(palette.background))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.connection_dialog = None;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(IconName::Close, 14.0, palette.text_secondary)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(ConnectionField::ALL.iter().copied().map(|field| {
+                                let focused = field == active_field;
+                                let value = dialog.display_value(field);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(96.0))
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .child(field.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "cf-{}",
+                                                field.label()
+                                            )))
+                                            .flex_1()
+                                            .h(px(30.0))
+                                            .px_2()
+                                            .rounded(px(5.0))
+                                            .border_1()
+                                            .border_color(if focused {
+                                                palette.primary
+                                            } else {
+                                                palette.border
+                                            })
+                                            .bg(palette.background)
+                                            .cursor_text()
+                                            .flex()
+                                            .items_center()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(d) = this.connection_dialog.as_mut() {
+                                                    d.active_field = field;
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child(if focused {
+                                                format!("{value}|")
+                                            } else {
+                                                value
+                                            }),
+                                    )
+                            }))
+                            // Seletor SSL/TLS
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(96.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .child(icon(
+                                                IconName::ShieldCheck,
+                                                12.0,
+                                                palette.primary,
+                                            ))
+                                            .child("SSL/TLS"),
+                                    )
+                                    .child(
+                                        div().flex().flex_wrap().gap_1().children(
+                                            SslMode::ALL.iter().copied().map(|mode| {
+                                                let selected = mode == ssl_mode;
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "ssl-{}",
+                                                        mode.label()
+                                                    )))
+                                                    .px_2()
+                                                    .py(px(3.0))
+                                                    .rounded(px(4.0))
+                                                    .border_1()
+                                                    .border_color(if selected {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.border
+                                                    })
+                                                    .bg(if selected {
+                                                        palette.primary_tint(0.18).into()
+                                                    } else {
+                                                        palette.background
+                                                    })
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .text_color(if selected {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.text_secondary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(d) =
+                                                            this.connection_dialog.as_mut()
+                                                        {
+                                                            d.ssl_mode = mode;
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child(mode.label())
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            // Toggle favorito
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .id("conn-dialog-fav")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(d) = this.connection_dialog.as_mut() {
+                                            d.favorite = !d.favorite;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        if favorite {
+                                            IconName::StarFill
+                                        } else {
+                                            IconName::Star
+                                        },
+                                        14.0,
+                                        if favorite {
+                                            palette.primary
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child("Marcar conexão como favorita"),
+                                    ),
+                            )
+                            .when_some(error_msg, |s, msg| {
+                                s.child(
+                                    div()
+                                        .p_2()
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(palette.error)
+                                        .bg(palette.background)
+                                        .text_xs()
+                                        .text_color(palette.error)
+                                        .child(msg),
+                                )
+                            })
+                            .when_some(feedback, |s, (ok, msg)| {
+                                s.child(
+                                    div()
+                                        .p_2()
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(if ok {
+                                            palette.success
+                                        } else {
+                                            palette.error
+                                        })
+                                        .bg(palette.background)
+                                        .text_xs()
+                                        .text_color(if ok {
+                                            palette.success
+                                        } else {
+                                            palette.error
+                                        })
+                                        .child(msg),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface_elevated)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .id("conn-dialog-test")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface)
+                                    .hover(|h| h.border_color(palette.primary))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.test_connection_from_dialog(cx);
+                                    }))
+                                    .child(icon(IconName::Plug, 13.0, palette.primary))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child(if testing {
+                                                "Testando..."
+                                            } else {
+                                                "Testar Conexão"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("conn-dialog-cancel")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(5.0))
+                                            .border_1()
+                                            .border_color(palette.border)
+                                            .bg(palette.surface)
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.connection_dialog = None;
+                                                cx.notify();
+                                            }))
+                                            .child("Cancelar"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("conn-dialog-save")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(5.0))
+                                            .bg(palette.primary)
+                                            .hover(|h| h.bg(palette.primary_hover))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(palette.text_on_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.submit_connection_dialog(cx);
+                                            }))
+                                            .child("Salvar"),
+                                    ),
+                            ),
+                    ),
+            )
+    }
 }
 
 impl Render for RootView {
@@ -1774,14 +3012,18 @@ impl Render for RootView {
             .text_color(palette.text_primary)
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(Self::handle_key_down))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, _, cx| {
                 this.open_menu = None;
+                this.filter_focused = false;
                 this.command_palette_open = !this.command_palette_open;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.open_menu = None;
                 this.command_palette_open = false;
+                this.connection_dialog = None;
+                this.filter_focused = false;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
@@ -1851,6 +3093,9 @@ impl Render for RootView {
             })
             .when(self.command_palette_open, |s| {
                 s.child(self.render_command_palette(&palette, cx))
+            })
+            .when_some(self.connection_dialog.clone(), |s, dialog| {
+                s.child(self.render_connection_dialog(&dialog, &palette, cx))
             })
     }
 }

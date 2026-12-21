@@ -3,12 +3,13 @@ name = "rust_dbeaver_storage"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "Camada de persistência local atômica (XDG) para configurações e metadados do RustDBeaver"
+description = "Camada de persistência local atômica (XDG) para configurações, conexões e cofre local"
 
 [dependencies]
 rust_dbeaver_core.workspace = true
 dirs.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

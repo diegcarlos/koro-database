@@ -6,6 +6,7 @@ license.workspace = true
 description = "Camada de domínio, contratos de drivers, metadados e estado da aplicação (sem GPUI)"
 
 [dependencies]
+async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

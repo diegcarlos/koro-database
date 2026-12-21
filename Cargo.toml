@@ -24,6 +24,12 @@ uuid = { version = "1.29", features = ["v4", "serde"] }
 dirs = "6.0"
 anyhow = "1.0"
 tempfile = "3.27"
+async-trait = "0.1"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1.0"
 
 rust_dbeaver_core = { path = "crates/core" }
 rust_dbeaver_storage = { path = "crates/storage" }

@@ -1,16 +1,25 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::connection::{
+    ConnectionFolder, ConnectionHistoryEntry, ConnectionProfile, ConnectionsConfig,
+};
 use crate::driver::DriverDescriptor;
+use crate::metadata::MetadataNode;
 use crate::settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN,
 };
 
+const MAX_CONNECTION_HISTORY: usize = 50;
+
 /// Aba aberta na área central do workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceTab {
-    /// Tela inicial de status da fundação, drivers registrados e atalhos.
+    /// Tela inicial de status, conexões, drivers registrados e atalhos.
     Welcome,
     /// Aba de editor SQL (edição e execução reais serão conectadas na Fase 3).
     SqlEditor {
@@ -83,6 +92,16 @@ pub struct LogEntry {
 pub struct AppState {
     pub settings: AppSettings,
     pub drivers: Vec<DriverDescriptor>,
+    pub connections: Vec<ConnectionProfile>,
+    pub folders: Vec<ConnectionFolder>,
+    pub connection_history: Vec<ConnectionHistoryEntry>,
+    pub connected_ids: BTreeSet<Uuid>,
+    pub connecting_ids: BTreeSet<Uuid>,
+    pub server_versions: BTreeMap<Uuid, String>,
+    pub navigator_trees: BTreeMap<Uuid, Vec<MetadataNode>>,
+    pub navigator_filter: String,
+    pub navigator_favorites_only: bool,
+    pub selected_connection_id: Option<Uuid>,
     pub tabs: Vec<WorkspaceTab>,
     pub active_tab: usize,
     pub logs: Vec<LogEntry>,
@@ -91,11 +110,25 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Inicializa o estado com a aba de boas-vindas e registra a inicialização.
-    pub fn new(settings: AppSettings, drivers: Vec<DriverDescriptor>) -> Self {
+    /// Inicializa o estado com configurações, conexões e drivers registrados.
+    pub fn new(
+        settings: AppSettings,
+        drivers: Vec<DriverDescriptor>,
+        connections_config: ConnectionsConfig,
+    ) -> Self {
         let mut state = Self {
             settings: settings.sanitized(),
             drivers,
+            connections: connections_config.profiles,
+            folders: connections_config.folders,
+            connection_history: connections_config.history,
+            connected_ids: BTreeSet::new(),
+            connecting_ids: BTreeSet::new(),
+            server_versions: BTreeMap::new(),
+            navigator_trees: BTreeMap::new(),
+            navigator_filter: String::new(),
+            navigator_favorites_only: false,
+            selected_connection_id: None,
             tabs: vec![WorkspaceTab::Welcome],
             active_tab: 0,
             logs: Vec::new(),
@@ -103,12 +136,203 @@ impl AppState {
             next_log_sequence: 1,
         };
         let driver_count = state.drivers.len();
+        let conn_count = state.connections.len();
         state.push_log(
             LogLevel::Info,
             "core",
-            format!("Aplicação iniciada com {driver_count} driver(s) registrado(s)."),
+            format!(
+                "Aplicação iniciada com {driver_count} driver(s) e {conn_count} conexão(ões) salva(s)."
+            ),
         );
         state
+    }
+
+    /// Extrai a configuração serializável de conexões para persistência.
+    pub fn connections_config(&self) -> ConnectionsConfig {
+        ConnectionsConfig {
+            folders: self.folders.clone(),
+            profiles: self.connections.clone(),
+            history: self.connection_history.clone(),
+        }
+    }
+
+    /// Retorna as conexões visíveis aplicando filtro textual e favoritos.
+    pub fn filtered_connections(&self) -> Vec<&ConnectionProfile> {
+        let needle = self.navigator_filter.trim().to_lowercase();
+        self.connections
+            .iter()
+            .filter(|conn| !self.navigator_favorites_only || conn.favorite)
+            .filter(|conn| {
+                if needle.is_empty() {
+                    return true;
+                }
+                conn.name.to_lowercase().contains(&needle)
+                    || conn.host.to_lowercase().contains(&needle)
+                    || conn.database.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    /// Insere ou atualiza um perfil de conexão.
+    pub fn upsert_connection(&mut self, profile: ConnectionProfile) {
+        let name = profile.name.clone();
+        if let Some(existing) = self.connections.iter_mut().find(|c| c.id == profile.id) {
+            *existing = profile;
+            self.push_log(
+                LogLevel::Info,
+                "connections",
+                format!("Conexão atualizada: {name}"),
+            );
+        } else {
+            self.connections.push(profile);
+            self.push_log(
+                LogLevel::Info,
+                "connections",
+                format!("Conexão criada: {name}"),
+            );
+        }
+    }
+
+    /// Remove um perfil de conexão e limpa seu estado de sessão/árvore.
+    pub fn delete_connection(&mut self, id: Uuid) -> Option<ConnectionProfile> {
+        let idx = self.connections.iter().position(|c| c.id == id)?;
+        let removed = self.connections.remove(idx);
+        self.mark_disconnected(id);
+        if self.selected_connection_id == Some(id) {
+            self.selected_connection_id = None;
+        }
+        self.push_log(
+            LogLevel::Info,
+            "connections",
+            format!("Conexão removida: {}", removed.name),
+        );
+        Some(removed)
+    }
+
+    /// Duplica um perfil existente retornando a nova cópia criada.
+    pub fn duplicate_connection(&mut self, id: Uuid) -> Option<ConnectionProfile> {
+        let original = self.connections.iter().find(|c| c.id == id)?;
+        let copy = original.duplicate();
+        self.connections.push(copy.clone());
+        self.push_log(
+            LogLevel::Info,
+            "connections",
+            format!("Conexão duplicada: {}", copy.name),
+        );
+        Some(copy)
+    }
+
+    /// Alterna a marcação de favorito de uma conexão.
+    pub fn toggle_favorite_connection(&mut self, id: Uuid) {
+        if let Some(conn) = self.connections.iter_mut().find(|c| c.id == id) {
+            conn.favorite = !conn.favorite;
+        }
+    }
+
+    /// Marca uma conexão como em processo de abertura.
+    pub fn mark_connecting(&mut self, id: Uuid) {
+        self.connecting_ids.insert(id);
+    }
+
+    /// Marca uma conexão como aberta e registra a versão do servidor.
+    pub fn mark_connected(&mut self, id: Uuid, server_version: String) {
+        self.connecting_ids.remove(&id);
+        self.connected_ids.insert(id);
+        self.server_versions.insert(id, server_version);
+        self.selected_connection_id = Some(id);
+    }
+
+    /// Marca uma conexão como desconectada e remove sua árvore de metadados em cache.
+    pub fn mark_disconnected(&mut self, id: Uuid) {
+        self.connecting_ids.remove(&id);
+        self.connected_ids.remove(&id);
+        self.server_versions.remove(&id);
+        self.navigator_trees.remove(&id);
+    }
+
+    /// Registra uma tentativa de conexão no histórico (limitado a `MAX_CONNECTION_HISTORY`).
+    pub fn record_connection_history(&mut self, id: Uuid, success: bool, detail: String) {
+        let name = self
+            .connections
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| id.to_string());
+        let timestamp_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.connection_history.insert(
+            0,
+            ConnectionHistoryEntry {
+                connection_id: id,
+                connection_name: name,
+                timestamp_unix,
+                success,
+                detail,
+            },
+        );
+        self.connection_history.truncate(MAX_CONNECTION_HISTORY);
+    }
+
+    /// Define os nós raiz (ex.: databases) carregados para uma conexão.
+    pub fn set_connection_roots(&mut self, connection_id: Uuid, roots: Vec<MetadataNode>) {
+        self.navigator_trees.insert(connection_id, roots);
+    }
+
+    /// Atualiza a flag de carregamento em um nó específico da árvore.
+    pub fn set_node_loading(&mut self, connection_id: Uuid, node_id: &str, loading: bool) {
+        if let Some(roots) = self.navigator_trees.get_mut(&connection_id) {
+            for root in roots {
+                if let Some(node) = root.find_mut(node_id) {
+                    node.loading = loading;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Preenche os filhos carregados de um nó e o expande automaticamente.
+    pub fn set_node_children(
+        &mut self,
+        connection_id: Uuid,
+        node_id: &str,
+        children: Vec<MetadataNode>,
+    ) {
+        if let Some(roots) = self.navigator_trees.get_mut(&connection_id) {
+            for root in roots {
+                if let Some(node) = root.find_mut(node_id) {
+                    node.has_children = !children.is_empty();
+                    node.children = children;
+                    node.loaded = true;
+                    node.loading = false;
+                    node.expanded = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Alterna o estado expandido/recolhido de um nó já carregado.
+    pub fn toggle_node_expanded(&mut self, connection_id: Uuid, node_id: &str) {
+        if let Some(roots) = self.navigator_trees.get_mut(&connection_id) {
+            for root in roots {
+                if let Some(node) = root.find_mut(node_id) {
+                    node.expanded = !node.expanded;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Atualiza o texto de filtro do Database Navigator.
+    pub fn set_navigator_filter(&mut self, filter: String) {
+        self.navigator_filter = filter;
+    }
+
+    /// Alterna o filtro de exibição apenas para conexões favoritas.
+    pub fn toggle_favorites_only(&mut self) {
+        self.navigator_favorites_only = !self.navigator_favorites_only;
     }
 
     /// Abre uma nova aba de editor SQL vazia e a define como ativa.
@@ -204,7 +428,12 @@ impl AppState {
     }
 
     /// Adiciona uma nova entrada ao histórico de logs da sessão.
-    pub fn push_log(&mut self, level: LogLevel, source: impl Into<String>, message: impl Into<String>) {
+    pub fn push_log(
+        &mut self,
+        level: LogLevel,
+        source: impl Into<String>,
+        message: impl Into<String>,
+    ) {
         let sequence = self.next_log_sequence;
         self.next_log_sequence += 1;
         self.logs.push(LogEntry {

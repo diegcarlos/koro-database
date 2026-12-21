@@ -37,15 +37,16 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| Criar / editar / duplicar / excluir conexão | Conexões | Alta | Todos | NOT_STARTED | Connection Wizard | — | Planejado para Fase 2 |
-| Testar conexão | Conexões | Alta | Todos | NOT_STARTED | Test Connection button | — | Planejado para Fase 2 |
-| Abrir e fechar conexão / múltiplas simultâneas | Conexões | Alta | Todos | NOT_STARTED | Connect/Disconnect | — | Planejado para Fase 2 |
-| Reconexão automática | Conexões | Média | Todos | NOT_STARTED | Invalidate/Reconnect | — | Planejado para Fase 2 |
-| SSL/TLS e SSH Tunnel | Conexões | Alta | PG, MySQL, MariaDB | NOT_STARTED | Network/SSL tabs | — | Planejado para Fase 2 |
-| Propriedades específicas do driver e timeouts | Conexões | Média | Todos | NOT_STARTED | Driver Properties | — | Planejado para Fase 2 |
-| Cofre seguro de credenciais (`SecretStore`) | Segurança | Alta | Todos | NOT_STARTED | Secure Storage | — | Planejado para Fase 2 |
-| Pastas, favoritos, histórico, import/export | Conexões | Média | Todos | NOT_STARTED | Navigator Folders | — | Planejado para Fase 2 |
-| Driver PostgreSQL completo | Drivers | Alta | PostgreSQL | PARTIAL | `org.jkiss.dbeaver.ext.postgresql` | — | Apenas descriptor e capabilities criados na Fase 1 |
+| Criar / editar / duplicar / excluir conexão | Conexões | Alta | Todos | IMPLEMENTED | Connection Wizard | CRUD testado em `core` e `storage` | Modal GPUI nativo editável por teclado + persistência atômica |
+| Testar conexão | Conexões | Alta | PostgreSQL | IMPLEMENTED | Test Connection button | Teste de integração pronto (`#[ignore]`) | Executa `SELECT version()` no runtime Tokio e mede latência |
+| Abrir e fechar conexão / múltiplas simultâneas | Conexões | Alta | PostgreSQL | IMPLEMENTED | Connect/Disconnect | Sessões por `Uuid` no `AsyncBridge` | Sem bloquear thread principal do GPUI |
+| Reconexão automática | Conexões | Média | Todos | NOT_STARTED | Invalidate/Reconnect | — | Planejado para próxima iteração |
+| SSL/TLS (`Disable`, `Prefer`, `Require`, `VerifyCa`, `VerifyFull`) | Conexões | Alta | PostgreSQL | IMPLEMENTED | SSL tab | Compilado com `rustls` + `aws-lc-rs` | Fallback para `NoTls` apenas em `Prefer` |
+| SSH Tunnel | Conexões | Alta | PG, MySQL, MariaDB | NOT_STARTED | Network/SSH tab | — | Modelo `SshTunnelConfig` criado no `core` |
+| Propriedades específicas do driver e timeouts | Conexões | Média | Todos | PARTIAL | Driver Properties | Timeout validado em `core` | Timeout configurável no diálogo; mapa de propriedades no `core` |
+| Cofre seguro de credenciais (`SecretStore`) | Segurança | Alta | Todos | TESTED | Secure Storage | `local_secret_store_roundtrip_and_permissions` | `secrets.json` isolado com permissão `0o600` no Unix |
+| Pastas, favoritos, histórico, import/export | Conexões | Média | Todos | PARTIAL | Navigator Folders | Favoritos, filtro e export/import testados | Pastas na UI ainda pendentes; histórico salvo em `connections.json` |
+| Driver PostgreSQL completo | Drivers | Alta | PostgreSQL | IMPLEMENTED | `org.jkiss.dbeaver.ext.postgresql` | 2 unitários ok; 1 integração `#[ignore]` | Introspecção real pronta (`TEST_POSTGRES_URL`); `podman` sem `/etc/subuid` no host |
 | Driver Firebird | Drivers | Alta | Firebird | NOT_STARTED | `org.jkiss.dbeaver.ext.firebird` | — | Próximo driver após PostgreSQL |
 | Driver SQLite | Drivers | Média | SQLite | NOT_STARTED | `org.jkiss.dbeaver.ext.sqlite` | — | Planejado pós-PostgreSQL |
 | Driver MySQL / MariaDB | Drivers | Média | MySQL, MariaDB | NOT_STARTED | `org.jkiss.dbeaver.ext.mysql` | — | Planejado pós-PostgreSQL |
@@ -61,11 +62,11 @@
 
 | Funcionalidade | Categoria | Prioridade | SGBDs | Status | Referência DBeaver | Testes | Observações |
 |---|---|---|---|---|---|---|---|
-| Árvore lazy-loading (DB, Schema, Tables, Views, MatViews) | Navigator | Alta | PG e outros | NOT_STARTED | `DatabaseNavigatorTree` | — | Modelos `MetadataNodeKind` criados no `core` |
-| Columns, Indexes, PK, FK, Constraints, Sequences, Triggers | Navigator | Alta | PG e outros | NOT_STARTED | Object folders | — | Planejado para Fase 2 |
-| Functions, Procedures, Events, Roles, Users, Extensions | Navigator | Média | Conforme capability | NOT_STARTED | Object folders | — | Respeitar `DatabaseCapabilities` |
-| Busca, filtros, favoritos e menu de contexto | Navigator | Alta | Todos | NOT_STARTED | Navigator Filter/Context Menu | — | Planejado para Fase 2 |
-| Criar, renomear, excluir objetos, copiar nome/SQL | Navigator | Média | Todos | NOT_STARTED | Object Actions | — | Planejado para Fase 2 |
+| Árvore lazy-loading (DB, Schema, Tables, Views, MatViews) | Navigator | Alta | PostgreSQL | IMPLEMENTED | `DatabaseNavigatorTree` | Fluxo lazy testado em `core` | Carregamento sob demanda via `AsyncBridge` com 36 ícones Remix Icon |
+| Columns, Indexes, PK, FK, Constraints, Sequences, Triggers | Navigator | Alta | PostgreSQL | IMPLEMENTED | Object folders | Queries `pg_catalog`/`information_schema` prontas | Aguardando validação contra servidor PostgreSQL real |
+| Functions, Procedures, Roles, Extensions | Navigator | Média | PostgreSQL | IMPLEMENTED | Object folders | Queries `pg_proc`/`pg_roles`/`pg_extension` prontas | `Events` e `Users` separados pendentes |
+| Busca, filtros, favoritos e menu de contexto | Navigator | Alta | Todos | PARTIAL | Navigator Filter/Context Menu | Filtro textual e favoritos testados em `core` | Ações inline implementadas; menu de contexto com botão direito pendente |
+| Criar, renomear, excluir objetos, copiar nome/SQL | Navigator | Média | Todos | NOT_STARTED | Object Actions | — | Planejado junto à Fase 5 (DDL) |
 
 ---
 

@@ -1,15 +1,136 @@
 //! Driver PostgreSQL de referência do RustDBeaver.
 //!
-//! Na Fase 1 registra o descritor oficial e suas `DatabaseCapabilities`.
-//! Na Fase 2 receberá a implementação assíncrona real com `tokio-postgres`,
-//! SSL/TLS, reconexão e introspecção de `pg_catalog` / `information_schema`.
+//! Implementa conexão assíncrona real com `tokio-postgres`, suporte a SSL/TLS
+//! via `rustls`, medição de latência, verificação de credenciais e introspecção
+//! completa de metadados (`pg_catalog` e `information_schema`) sob demanda.
 
-use rust_dbeaver_core::{DatabaseCapabilities, DatabaseDriver, DriverKind};
+mod connection;
+mod metadata;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use rust_dbeaver_core::{
+    ConnectionProfile, ConnectionTestResult, CoreError, DatabaseCapabilities, DatabaseDriver,
+    DatabaseSession, DriverKind, MetadataNode, MetadataPath,
+};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use crate::connection::{map_pg_error, open_pg_client};
+
+/// Sessão PostgreSQL ativa com cache de clientes por database para introspecção.
+pub struct PostgresSession {
+    profile: ConnectionProfile,
+    password: Option<String>,
+    server_version: String,
+    primary_client: Arc<Client>,
+    db_clients: Mutex<HashMap<String, (Arc<Client>, JoinHandle<()>)>>,
+    primary_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PostgresSession {
+    /// Retorna um cliente conectado ao `database` informado, abrindo sob demanda.
+    async fn client_for_database(&self, database: &str) -> Result<Arc<Client>, CoreError> {
+        if database == self.profile.database {
+            return Ok(Arc::clone(&self.primary_client));
+        }
+
+        let mut map = self.db_clients.lock().await;
+        if let Some((client, _)) = map.get(database) {
+            if !client.is_closed() {
+                return Ok(Arc::clone(client));
+            }
+        }
+
+        let (client, handle) =
+            open_pg_client(&self.profile, self.password.as_deref(), Some(database)).await?;
+        map.insert(database.to_string(), (Arc::clone(&client), handle));
+        Ok(client)
+    }
+}
+
+#[async_trait]
+impl DatabaseSession for PostgresSession {
+    fn profile_id(&self) -> Uuid {
+        self.profile.id
+    }
+
+    fn server_version(&self) -> &str {
+        &self.server_version
+    }
+
+    async fn ping(&self) -> Result<(), CoreError> {
+        self.primary_client
+            .simple_query("SELECT 1")
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
+    async fn list_children(&self, path: &MetadataPath) -> Result<Vec<MetadataNode>, CoreError> {
+        match path {
+            MetadataPath::Connection => {
+                metadata::list_databases(&self.primary_client, self.profile.id).await
+            }
+            MetadataPath::Database { database } => {
+                let client = self.client_for_database(database).await?;
+                metadata::list_database_children(&client, self.profile.id, database).await
+            }
+            MetadataPath::ServerCategory { database, kind } => {
+                let client = self.client_for_database(database).await?;
+                metadata::list_server_category(&client, self.profile.id, database, *kind).await
+            }
+            MetadataPath::Schema { database, schema } => {
+                Ok(metadata::list_schema_folders(
+                    self.profile.id,
+                    database,
+                    schema,
+                ))
+            }
+            MetadataPath::Category {
+                database,
+                schema,
+                kind,
+            } => {
+                let client = self.client_for_database(database).await?;
+                metadata::list_category_objects(&client, self.profile.id, database, schema, *kind)
+                    .await
+            }
+            MetadataPath::Table {
+                database,
+                schema,
+                table,
+            } => {
+                let client = self.client_for_database(database).await?;
+                metadata::list_table_children(&client, self.profile.id, database, schema, table)
+                    .await
+            }
+            MetadataPath::Leaf => Ok(Vec::new()),
+        }
+    }
+
+    async fn close(&self) -> Result<(), CoreError> {
+        let mut map = self.db_clients.lock().await;
+        for (_, (_, handle)) in map.drain() {
+            handle.abort();
+        }
+        if let Some(handle) = self.primary_task.lock().await.take() {
+            handle.abort();
+        }
+        Ok(())
+    }
+}
 
 /// Implementação do contrato `DatabaseDriver` para PostgreSQL.
 #[derive(Debug, Default)]
 pub struct PostgresDriver;
 
+#[async_trait]
 impl DatabaseDriver for PostgresDriver {
     fn id(&self) -> &'static str {
         "postgres"
@@ -40,13 +161,58 @@ impl DatabaseDriver for PostgresDriver {
             supports_extensions: true,
         }
     }
+
+    async fn test_connection(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+    ) -> Result<ConnectionTestResult, CoreError> {
+        profile.validate()?;
+        let started = Instant::now();
+        let (client, handle) = open_pg_client(profile, password, None).await?;
+        let row = client
+            .query_one("SELECT version()", &[])
+            .await
+            .map_err(map_pg_error);
+        handle.abort();
+
+        let version: String = row?.get(0);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(ConnectionTestResult {
+            server_version: version,
+            elapsed_ms,
+        })
+    }
+
+    async fn connect(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+    ) -> Result<Arc<dyn DatabaseSession>, CoreError> {
+        profile.validate()?;
+        let (client, handle) = open_pg_client(profile, password, None).await?;
+        let version: String = client
+            .query_one("SELECT version()", &[])
+            .await
+            .map_err(map_pg_error)?
+            .get(0);
+
+        Ok(Arc::new(PostgresSession {
+            profile: profile.clone(),
+            password: password.map(ToOwned::to_owned),
+            server_version: version,
+            primary_client: client,
+            db_clients: Mutex::new(HashMap::new()),
+            primary_task: Mutex::new(Some(handle)),
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use rust_dbeaver_core::DriverRegistry;
+    use rust_dbeaver_core::{DriverRegistry, MetadataNodeKind, SslMode};
 
     use super::*;
 
@@ -65,5 +231,101 @@ mod tests {
         assert!(caps.supports_materialized_views);
         assert!(caps.supports_explain_plan);
         assert!(caps.supports_extensions);
+    }
+
+    #[test]
+    fn schema_folders_include_expected_postgres_categories() {
+        let id = Uuid::new_v4();
+        let folders = metadata::list_schema_folders(id, "postgres", "public");
+        assert_eq!(folders.len(), 6);
+        assert_eq!(folders[0].name, "Tables");
+        assert_eq!(folders[2].name, "Materialized Views");
+    }
+
+    fn parse_test_profile(url: &str) -> (ConnectionProfile, Option<String>) {
+        let stripped = url
+            .strip_prefix("postgres://")
+            .or_else(|| url.strip_prefix("postgresql://"))
+            .expect("TEST_POSTGRES_URL deve começar com postgres://");
+        let (creds, host_part) = stripped.split_once('@').expect("credenciais@host");
+        let (user, pass) = creds.split_once(':').expect("user:pass");
+        let (host_port, db) = host_part.split_once('/').expect("host:port/db");
+        let (host, port_str) = host_port.split_once(':').expect("host:port");
+
+        let mut profile = ConnectionProfile::new_postgres_default();
+        profile.host = host.to_string();
+        profile.port = Some(port_str.parse().expect("porta válida"));
+        profile.username = user.to_string();
+        profile.database = db.to_string();
+        profile.ssl_mode = SslMode::Disable;
+        (profile, Some(pass.to_string()))
+    }
+
+    #[tokio::test]
+    #[ignore = "requer servidor PostgreSQL acessível via TEST_POSTGRES_URL"]
+    async fn integration_connects_and_introspects_postgres() {
+        let url = std::env::var("TEST_POSTGRES_URL")
+            .expect("defina TEST_POSTGRES_URL para rodar este teste");
+        let (profile, password) = parse_test_profile(&url);
+        let driver = PostgresDriver;
+
+        let test_res = driver
+            .test_connection(&profile, password.as_deref())
+            .await
+            .expect("test_connection deve funcionar");
+        assert!(test_res.server_version.contains("PostgreSQL"));
+
+        let bad_auth = driver.test_connection(&profile, Some("senha-errada")).await;
+        assert!(matches!(bad_auth, Err(CoreError::Authentication(_))));
+
+        let session = driver
+            .connect(&profile, password.as_deref())
+            .await
+            .expect("connect deve funcionar");
+        session.ping().await.expect("ping deve funcionar");
+
+        let dbs = session
+            .list_children(&MetadataPath::Connection)
+            .await
+            .expect("list_databases");
+        assert!(dbs.iter().any(|d| d.name == profile.database));
+
+        let db_children = session
+            .list_children(&MetadataPath::Database {
+                database: profile.database.clone(),
+            })
+            .await
+            .expect("list_database_children");
+        assert!(db_children.iter().any(|n| n.name == "public"));
+
+        let tables = session
+            .list_children(&MetadataPath::Category {
+                database: profile.database.clone(),
+                schema: "public".into(),
+                kind: MetadataNodeKind::Table,
+            })
+            .await
+            .expect("list tables");
+        assert!(
+            tables.iter().any(|t| t.name == "users"),
+            "tabela users esperada em public"
+        );
+
+        let table_children = session
+            .list_children(&MetadataPath::Table {
+                database: profile.database.clone(),
+                schema: "public".into(),
+                table: "users".into(),
+            })
+            .await
+            .expect("list table children");
+        assert!(table_children
+            .iter()
+            .any(|n| n.kind == MetadataNodeKind::Column && n.name == "email"));
+        assert!(table_children
+            .iter()
+            .any(|n| n.kind == MetadataNodeKind::PrimaryKey));
+
+        session.close().await.expect("close deve funcionar");
     }
 }

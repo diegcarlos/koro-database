@@ -1,7 +1,8 @@
 //! Núcleo independente de UI do RustDBeaver.
 //!
-//! Este crate define contratos de drivers, capabilities, modelos de conexão e
-//! metadados, configurações persistíveis e o estado puro da aplicação (`AppState`).
+//! Este crate define contratos de drivers, sessões assíncronas, capabilities,
+//! cofre de credenciais, modelos de conexão e metadados, configurações
+//! persistíveis e o estado puro da aplicação (`AppState`).
 //! Por diretriz arquitetural, não possui nenhuma dependência de GPUI.
 
 pub mod capabilities;
@@ -9,14 +10,19 @@ pub mod connection;
 pub mod driver;
 pub mod error;
 pub mod metadata;
+pub mod security;
 pub mod settings;
 pub mod state;
 
 pub use capabilities::DatabaseCapabilities;
-pub use connection::{ConnectionFolder, ConnectionProfile, DriverKind, SshTunnelConfig, SslMode};
-pub use driver::{DatabaseDriver, DriverDescriptor, DriverRegistry};
+pub use connection::{
+    ConnectionFolder, ConnectionHistoryEntry, ConnectionProfile, ConnectionTestResult,
+    ConnectionsConfig, DriverKind, SshTunnelConfig, SslMode,
+};
+pub use driver::{DatabaseDriver, DatabaseSession, DriverDescriptor, DriverRegistry};
 pub use error::CoreError;
-pub use metadata::{MetadataNode, MetadataNodeKind};
+pub use metadata::{MetadataNode, MetadataNodeKind, MetadataPath};
+pub use security::{InMemorySecretStore, SecretStore};
 pub use settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, EDITOR_FONT_SIZE_MAX,
     EDITOR_FONT_SIZE_MIN, EditorSettings, LayoutSettings, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
@@ -28,10 +34,14 @@ pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, WorkspaceTab};
 mod tests {
     use std::sync::Arc;
 
+    use async_trait::async_trait;
+    use uuid::Uuid;
+
     use super::*;
 
     struct DummyDriver;
 
+    #[async_trait]
     impl DatabaseDriver for DummyDriver {
         fn id(&self) -> &'static str {
             "dummy"
@@ -54,6 +64,22 @@ mod tests {
                 supports_transactions: true,
                 ..Default::default()
             }
+        }
+
+        async fn test_connection(
+            &self,
+            _profile: &ConnectionProfile,
+            _password: Option<&str>,
+        ) -> Result<ConnectionTestResult, CoreError> {
+            Err(CoreError::NotImplemented("dummy".into()))
+        }
+
+        async fn connect(
+            &self,
+            _profile: &ConnectionProfile,
+            _password: Option<&str>,
+        ) -> Result<Arc<dyn DatabaseSession>, CoreError> {
+            Err(CoreError::NotImplemented("dummy".into()))
         }
     }
 
@@ -88,8 +114,96 @@ mod tests {
     }
 
     #[test]
+    fn connection_profile_validates_and_duplicates() {
+        let mut profile = ConnectionProfile::new_postgres_default();
+        assert!(profile.validate().is_ok());
+
+        let copy = profile.duplicate();
+        assert_ne!(copy.id, profile.id);
+        assert!(copy.name.ends_with("(Cópia)"));
+
+        profile.host = "   ".into();
+        assert!(profile.validate().is_err());
+
+        profile.host = "localhost".into();
+        profile.port = Some(0);
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn app_state_manages_connections_filters_and_lazy_tree() {
+        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
+        let mut p1 = ConnectionProfile::new_postgres_default();
+        p1.name = "Produção".into();
+        p1.favorite = true;
+        let p2 = ConnectionProfile {
+            id: Uuid::new_v4(),
+            name: "Homologação".into(),
+            ..ConnectionProfile::new_postgres_default()
+        };
+
+        let p1_id = p1.id;
+        state.upsert_connection(p1);
+        state.upsert_connection(p2.clone());
+        assert_eq!(state.connections.len(), 2);
+
+        state.toggle_favorites_only();
+        assert_eq!(state.filtered_connections().len(), 1);
+        state.toggle_favorites_only();
+
+        state.set_navigator_filter("homolog".into());
+        assert_eq!(state.filtered_connections().len(), 1);
+        assert_eq!(state.filtered_connections()[0].id, p2.id);
+        state.set_navigator_filter(String::new());
+
+        state.mark_connecting(p1_id);
+        assert!(state.connecting_ids.contains(&p1_id));
+        state.mark_connected(p1_id, "PostgreSQL 16".into());
+        assert!(state.connected_ids.contains(&p1_id));
+        assert!(!state.connecting_ids.contains(&p1_id));
+
+        let root = MetadataNode::branch(
+            p1_id,
+            "db:postgres",
+            "postgres",
+            MetadataNodeKind::Database,
+            Some("postgres".into()),
+            None,
+            MetadataPath::Database {
+                database: "postgres".into(),
+            },
+        );
+        state.set_connection_roots(p1_id, vec![root]);
+        state.set_node_loading(p1_id, "db:postgres", true);
+        let child = MetadataNode::leaf(
+            p1_id,
+            "sch:public",
+            "public",
+            MetadataNodeKind::Schema,
+            Some("postgres".into()),
+            Some("public".into()),
+            None,
+        );
+        state.set_node_children(p1_id, "db:postgres", vec![child]);
+
+        let tree = state.navigator_trees.get(&p1_id).unwrap();
+        assert!(tree[0].loaded);
+        assert!(!tree[0].loading);
+        assert!(tree[0].expanded);
+        assert_eq!(tree[0].children.len(), 1);
+
+        state.toggle_node_expanded(p1_id, "db:postgres");
+        assert!(!state.navigator_trees.get(&p1_id).unwrap()[0].expanded);
+
+        let removed = state.delete_connection(p1_id);
+        assert!(removed.is_some());
+        assert!(!state.connected_ids.contains(&p1_id));
+        assert!(!state.navigator_trees.contains_key(&p1_id));
+    }
+
+    #[test]
     fn app_state_manages_tabs_safely() {
-        let mut state = AppState::new(AppSettings::default(), vec![]);
+        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active_tab_ref().unwrap().title(), "Boas-vindas");
 
@@ -114,7 +228,7 @@ mod tests {
 
     #[test]
     fn app_state_toggles_theme_and_panels_with_clamping() {
-        let mut state = AppState::new(AppSettings::default(), vec![]);
+        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
         assert_eq!(state.settings.theme, ThemeMode::Dark);
         state.toggle_theme();
         assert_eq!(state.settings.theme, ThemeMode::Light);
@@ -136,7 +250,7 @@ mod tests {
 
     #[test]
     fn app_state_clears_and_records_logs() {
-        let mut state = AppState::new(AppSettings::default(), vec![]);
+        let mut state = AppState::new(AppSettings::default(), vec![], ConnectionsConfig::default());
         assert_eq!(state.logs.len(), 1);
         state.push_log(LogLevel::Warning, "test", "Aviso de teste");
         assert_eq!(state.logs.len(), 2);
@@ -144,5 +258,16 @@ mod tests {
         state.clear_logs();
         assert_eq!(state.logs.len(), 1);
         assert_eq!(state.logs[0].source, "logs");
+    }
+
+    #[test]
+    fn in_memory_secret_store_roundtrip() {
+        let store = InMemorySecretStore::new();
+        let id = Uuid::new_v4();
+        assert_eq!(store.get_password(id).unwrap(), None);
+        store.set_password(id, "s3cr3t").unwrap();
+        assert_eq!(store.get_password(id).unwrap().as_deref(), Some("s3cr3t"));
+        store.delete_password(id).unwrap();
+        assert_eq!(store.get_password(id).unwrap(), None);
     }
 }
