@@ -30,7 +30,7 @@ use crate::app_view::RootView;
 use crate::assets::RemixAssets;
 use crate::bridge::AsyncBridge;
 
-/// Ponto de entrada da aplicação desktop RustDBeaver em GPUI.
+/// Ponto de entrada da aplicação desktop KORO - Database Studio em GPUI.
 fn main() {
     let paths = AppPaths::default_xdg();
     let scripts_dir = paths.scripts_dir();
@@ -95,11 +95,11 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("RustDBeaver".into()),
+                        title: Some("KORO - Database Studio".into()),
                         appears_transparent: false,
                         traffic_light_position: None,
                     }),
-                    app_id: Some("rust-dbeaver".into()),
+                    app_id: Some("koro-database-studio".into()),
                     window_decorations: Some(WindowDecorations::Server),
                     focus: true,
                     show: true,

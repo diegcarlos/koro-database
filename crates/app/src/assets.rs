@@ -1,7 +1,13 @@
 use std::borrow::Cow;
 
 use anyhow::Result;
-use gpui::{AssetSource, Rgba, SharedString, Svg, Styled, px, svg};
+use gpui::{AssetSource, Img, Rgba, SharedString, Svg, Styled, img, px, svg};
+
+/// Caminho lógico do ícone oficial do app dentro de `RemixAssets`.
+pub const BRAND_ICON_PATH: &str = "logos/ico.png";
+
+/// Caminho lógico do logo oficial do app dentro de `RemixAssets`.
+pub const BRAND_LOGO_PATH: &str = "logos/logo.png";
 
 /// Nomes tipados dos ícones oficiais do Remix Icon embutidos no binário.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +191,8 @@ impl AssetSource for RemixAssets {
             "icons/remix/folder-open-line.svg" => Some(include_bytes!("../../../assets/icons/remix/folder-open-line.svg")),
             "icons/remix/history-line.svg" => Some(include_bytes!("../../../assets/icons/remix/history-line.svg")),
             "icons/remix/magic-line.svg" => Some(include_bytes!("../../../assets/icons/remix/magic-line.svg")),
+            BRAND_ICON_PATH => Some(include_bytes!("../../../assets/logos/ico.png")),
+            BRAND_LOGO_PATH => Some(include_bytes!("../../../assets/logos/logo.png")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -207,4 +215,20 @@ pub fn icon(name: IconName, size_px: f32, color: Rgba) -> Svg {
         .size(px(size_px))
         .flex_shrink_0()
         .text_color(color)
+}
+
+/// Renderiza o ícone da marca KORO mantendo a proporção original (`461x400`).
+pub fn brand_icon(height_px: f32) -> Img {
+    img(SharedString::from(BRAND_ICON_PATH))
+        .h(px(height_px))
+        .w(px(height_px * (461.0 / 400.0)))
+        .flex_shrink_0()
+}
+
+/// Renderiza o logo completo da marca KORO mantendo a proporção original (`1536x473`).
+pub fn brand_logo(height_px: f32) -> Img {
+    img(SharedString::from(BRAND_LOGO_PATH))
+        .h(px(height_px))
+        .w(px(height_px * (1536.0 / 473.0)))
+        .flex_shrink_0()
 }

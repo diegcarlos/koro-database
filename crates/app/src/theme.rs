@@ -6,6 +6,7 @@ use rust_dbeaver_core::ThemeMode;
 pub struct ThemePalette {
     pub primary: Rgba,
     pub primary_hover: Rgba,
+    #[allow(dead_code)]
     pub primary_soft: Rgba,
     pub background: Rgba,
     pub surface: Rgba,

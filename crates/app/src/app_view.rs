@@ -36,7 +36,7 @@ use crate::actions::{
 use crate::advanced_tools::{
     ErdDragState, MonitoringSubTab, TransferField, TransferFormState, UserField, UserFormState,
 };
-use crate::assets::{IconName, icon};
+use crate::assets::{IconName, brand_icon, brand_logo, icon};
 use crate::bridge::AsyncBridge;
 use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
@@ -3007,14 +3007,14 @@ impl RootView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .pr_2()
-                    .child(icon(IconName::Database, 13.0, palette.primary))
+                    .child(brand_icon(16.0))
                     .child(
                         div()
                             .text_xs()
                             .text_color(palette.text_secondary)
-                            .child("RustDBeaver"),
+                            .child("KORO - Database Studio"),
                     ),
             )
     }
@@ -5370,35 +5370,23 @@ impl RootView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded(px(8.0))
-                            .bg(if self.state.settings.theme == ThemeMode::Light {
-                                palette.primary_soft.into()
-                            } else {
-                                palette.primary_tint(0.14)
-                            })
-                            .border_1()
-                            .border_color(palette.primary)
-                            .child(icon(IconName::Database, 22.0, palette.primary)),
-                    )
+                    .flex_col()
+                    .gap_2()
+                    .child(brand_logo(48.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
+                            .items_center()
+                            .gap_2()
                             .child(
                                 div()
-                                    .text_lg()
+                                    .text_sm()
                                     .text_color(palette.text_primary)
-                                    .child("RustDBeaver — SQL Editor & Query Manager (Fase 3)"),
+                                    .child("KORO - Database Studio"),
                             )
                             .child(div().text_xs().text_color(palette.text_secondary).child(
                                 format!(
-                                    "{} conexão(ões) · {} ativa(s) · {} consulta(s) no histórico",
+                                    "· {} conexão(ões) · {} ativa(s) · {} consulta(s) no histórico",
                                     self.state.connections.len(),
                                     self.state.connected_ids.len(),
                                     self.state.query_history.len(),
@@ -6360,7 +6348,7 @@ impl RootView {
                 PaletteCommand::ShowLogs,
             ),
             (
-                "Encerrar RustDBeaver",
+                "Encerrar KORO - Database Studio",
                 "Ctrl+Q",
                 IconName::Stop,
                 PaletteCommand::Quit,
