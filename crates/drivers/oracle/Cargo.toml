@@ -1,0 +1,13 @@
+[package]
+name = "rust_dbeaver_oracle"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Driver Oracle Database pure-Rust para o KORO - Database Studio"
+
+[dependencies]
+async-trait.workspace = true
+oracle-rs.workspace = true
+rust_dbeaver_core.workspace = true
+tokio.workspace = true
+uuid.workspace = true

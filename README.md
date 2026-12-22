@@ -64,7 +64,7 @@ O projeto busca paridade funcional com o **DBeaver Community Edition (CE)**, man
 - Atalhos de teclado editáveis e recarregados dinamicamente em tempo de execução (`KeyBinding::load`).
 - Persistência e recuperação automática do estado das abas e sessão (`session.json`).
 
-> **Nota de transparência:** recursos planejados mas ainda não implementados incluem runtime de **SSH Tunnel**, exportação/importação em **XLSX/Parquet**, menu de contexto com botão direito na árvore, busca/substituição inline no editor e os drivers listados como *Planejado* abaixo.
+> **Nota de transparência:** recursos planejados mas ainda não implementados incluem runtime de **SSH Tunnel**, exportação/importação em **XLSX/Parquet**, menu de contexto com botão direito na árvore e busca/substituição inline no editor.
 
 ---
 
@@ -76,9 +76,9 @@ O projeto busca paridade funcional com o **DBeaver Community Edition (CE)**, man
 | **SQLite** | `crates/drivers/sqlite` | Testado | `rusqlite` (*bundled*) em `spawn_blocking`; introspecção, CRUD, PK/FK, transações, `EXPLAIN QUERY PLAN` e ERD validados ponta a ponta. |
 | **MySQL** | `crates/drivers/mysql` | Implementado | `mysql_async` com pool e TLS; introspecção via `information_schema`, paginação, transações, EXPLAIN, processlist e ERD. |
 | **MariaDB** | `crates/drivers/mysql` | Implementado | Compartilha o driver `mysql_async` com registro e capacidades dedicadas para MariaDB. |
-| **Firebird** | — | Planejado | Logo já integrada ao seletor visual do diálogo de conexão. |
-| **SQL Server** | — | Planejado | Logo já integrada ao seletor visual do diálogo de conexão. |
-| **Oracle Database** | — | Planejado | Logo já integrada ao seletor visual do diálogo de conexão. |
+| **Firebird** | `crates/drivers/firebird` | Implementado | `rsfbclient` (*pure Rust*, sem `libfbclient`); introspecção `RDB$*`, paginação `FIRST/SKIP`, transações, DDL, `MON$ATTACHMENTS` e ERD. |
+| **SQL Server** | `crates/drivers/mssql` | Implementado | `tiberius` (*pure Rust* TDS + `rustls`); introspecção `sys.*`/`INFORMATION_SCHEMA`, paginação `OFFSET/FETCH`, transações, DDL, `dm_exec_sessions`/`KILL` e ERD. |
+| **Oracle Database** | `crates/drivers/oracle` | Implementado | `oracle-rs` (*pure Rust* TNS, sem Instant Client/OCI); introspecção `ALL_*`, paginação `OFFSET/FETCH`, transações, DDL, `EXPLAIN PLAN`/`DBMS_XPLAN`, `V$SESSION` e ERD. |
 
 Consulte [`FEATURE_PARITY.md`](FEATURE_PARITY.md) para a matriz detalhada de recursos por SGBD.
 
@@ -100,7 +100,10 @@ rust-dbeaver/
 │   ├── drivers/
 │   │   ├── postgres/         # Driver PostgreSQL (tokio-postgres + rustls)
 │   │   ├── sqlite/           # Driver SQLite (rusqlite bundled)
-│   │   └── mysql/            # Driver MySQL e MariaDB (mysql_async + rustls)
+│   │   ├── mysql/            # Driver MySQL e MariaDB (mysql_async + rustls)
+│   │   ├── firebird/         # Driver Firebird (rsfbclient pure-Rust)
+│   │   ├── mssql/            # Driver Microsoft SQL Server (tiberius TDS + rustls)
+│   │   └── oracle/           # Driver Oracle Database (oracle-rs TNS pure-Rust)
 │   └── app/                  # Aplicação desktop nativa GPUI (binário: rust-dbeaver)
 ├── docs/
 │   └── architecture/         # ADRs (ex.: 001-workspace-and-boundaries.md)
@@ -135,7 +138,7 @@ cd rust-dbeaver
 cargo test --workspace
 ```
 
-Atualmente a suíte possui **38 testes unitários e de integração** passando (`app`, `core`, `mysql`, `postgres`, `sql`, `sqlite` e `storage`), além de **1 teste de integração PostgreSQL** marcado com `#[ignore]` que pode ser executado contra uma instância real:
+Atualmente a suíte possui **41 testes unitários e de integração** passando (`app`, `core`, `firebird`, `mssql`, `mysql`, `oracle`, `postgres`, `sql`, `sqlite` e `storage`), além de **1 teste de integração PostgreSQL** marcado com `#[ignore]` que pode ser executado contra uma instância real:
 
 ```bash
 TEST_POSTGRES_URL="postgres://usuario:senha@localhost:5432/banco" \

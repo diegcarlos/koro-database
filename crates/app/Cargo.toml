@@ -23,6 +23,9 @@ rust_dbeaver_sql.workspace = true
 rust_dbeaver_postgres.workspace = true
 rust_dbeaver_sqlite.workspace = true
 rust_dbeaver_mysql.workspace = true
+rust_dbeaver_firebird.workspace = true
+rust_dbeaver_mssql.workspace = true
+rust_dbeaver_oracle.workspace = true
 
 [package.metadata.generate-rpm]
 name = "koro-database-studio"

@@ -47,11 +47,11 @@
 | Cofre seguro de credenciais (`SecretStore`) | Segurança | Alta | Todos | TESTED | Secure Storage | `local_secret_store_roundtrip_and_permissions` | `secrets.json` isolado com permissão `0o600` no Unix |
 | Pastas, favoritos, histórico, import/export | Conexões | Média | Todos | PARTIAL | Navigator Folders | Favoritos, filtro e export/import testados | Pastas na UI ainda pendentes; histórico salvo em `connections.json` |
 | Driver PostgreSQL completo | Drivers | Alta | PostgreSQL | IMPLEMENTED | `org.jkiss.dbeaver.ext.postgresql` | 2 unitários ok; 1 integração `#[ignore]` | Introspecção real pronta (`TEST_POSTGRES_URL`); `podman` sem `/etc/subuid` no host |
-| Driver Firebird | Drivers | Alta | Firebird | NOT_STARTED | `org.jkiss.dbeaver.ext.firebird` | — | Próximo driver após PostgreSQL |
+| Driver Firebird | Drivers | Alta | Firebird | IMPLEMENTED | `org.jkiss.dbeaver.ext.firebird` | `registers_firebird_driver_with_expected_defaults` | `rsfbclient` pure-Rust (`builder_pure_rust`) via `spawn_blocking`: introspecção `RDB$*`, paginação `FIRST/SKIP`, transações, DDL, `MON$ATTACHMENTS` e ERD |
 | Driver SQLite | Drivers | Média | SQLite | TESTED | `org.jkiss.dbeaver.ext.sqlite` | `sqlite_end_to_end_introspection_crud_explain_and_erd` | `rusqlite` bundled em `spawn_blocking`: CRUD, PK/FK, transações, `EXPLAIN QUERY PLAN` e ERD |
 | Driver MySQL / MariaDB | Drivers | Média | MySQL, MariaDB | IMPLEMENTED | `org.jkiss.dbeaver.ext.mysql` | `registers_mysql_and_mariadb_drivers` | `mysql_async` com pool e TLS: introspecção `information_schema`, paginação, transações, EXPLAIN, processlist e ERD |
-| Driver Microsoft SQL Server | Drivers | Média | SQL Server | NOT_STARTED | `org.jkiss.dbeaver.ext.mssql` | — | Planejado |
-| Driver Oracle Database | Drivers | Baixa | Oracle | NOT_STARTED | `org.jkiss.dbeaver.ext.oracle` | — | Planejado |
+| Driver Microsoft SQL Server | Drivers | Média | SQL Server | IMPLEMENTED | `org.jkiss.dbeaver.ext.mssql` | `registers_mssql_driver_with_expected_defaults` | `tiberius` pure-Rust (TDS + `rustls`): introspecção `sys.*`/`INFORMATION_SCHEMA`, paginação `OFFSET/FETCH`, transações, DDL, `dm_exec_sessions`/`KILL` e ERD |
+| Driver Oracle Database | Drivers | Baixa | Oracle | IMPLEMENTED | `org.jkiss.dbeaver.ext.oracle` | `registers_oracle_driver_with_expected_defaults` | `oracle-rs` pure-Rust (TNS sem Instant Client): introspecção `ALL_*`, paginação `OFFSET/FETCH`, transações, DDL, `EXPLAIN PLAN`/`DBMS_XPLAN`, `V$SESSION` e ERD |
 | Driver CockroachDB | Drivers | Baixa | CockroachDB | NOT_STARTED | `org.jkiss.dbeaver.ext.postgresql` | — | Planejado |
 | Driver DuckDB | Drivers | Média | DuckDB | NOT_STARTED | `org.jkiss.dbeaver.ext.duckdb` | — | Planejado |
 | Driver H2 | Drivers | Baixa | H2 | NOT_STARTED | `org.jkiss.dbeaver.ext.h2` | — | Planejado |

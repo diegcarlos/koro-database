@@ -38,12 +38,14 @@ impl ConnectionField {
 
     /// Rótulo adaptado ao SGBD selecionado.
     pub fn label_for(self, driver: DriverKind) -> &'static str {
-        match (self, driver.is_file_based()) {
+        match (self, driver) {
             (Self::Name, _) => "Nome",
             (Self::Host, _) => "Host",
             (Self::Port, _) => "Porta",
-            (Self::Database, true) => "Arquivo (.db / :memory:)",
-            (Self::Database, false) => "Database",
+            (Self::Database, d) if d.is_file_based() => "Arquivo (.db / :memory:)",
+            (Self::Database, DriverKind::Firebird) => "Arquivo / Alias (.fdb)",
+            (Self::Database, DriverKind::Oracle) => "Service Name / SID",
+            (Self::Database, _) => "Database",
             (Self::Username, _) => "Usuário",
             (Self::Password, _) => "Senha",
             (Self::Timeout, _) => "Timeout (s)",

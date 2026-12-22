@@ -1,0 +1,13 @@
+[package]
+name = "rust_dbeaver_firebird"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Driver Firebird pure-Rust para o KORO - Database Studio"
+
+[dependencies]
+async-trait.workspace = true
+rsfbclient.workspace = true
+rust_dbeaver_core.workspace = true
+tokio.workspace = true
+uuid.workspace = true

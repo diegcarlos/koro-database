@@ -6,6 +6,9 @@ members = [
     "crates/drivers/postgres",
     "crates/drivers/sqlite",
     "crates/drivers/mysql",
+    "crates/drivers/firebird",
+    "crates/drivers/mssql",
+    "crates/drivers/oracle",
     "crates/app",
 ]
 default-members = ["crates/app"]
@@ -32,6 +35,11 @@ tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.13"
 rusqlite = { version = "0.32", features = ["bundled"] }
 mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
+rsfbclient = { version = "0.30", default-features = false, features = ["pure_rust"] }
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono"] }
+oracle-rs = "0.1"
+tokio-util = { version = "0.7", features = ["compat"] }
+futures-util = "0.3"
 rustls = { version = "0.23", features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1.0"
 
@@ -41,3 +49,6 @@ rust_dbeaver_sql = { path = "crates/sql" }
 rust_dbeaver_postgres = { path = "crates/drivers/postgres" }
 rust_dbeaver_sqlite = { path = "crates/drivers/sqlite" }
 rust_dbeaver_mysql = { path = "crates/drivers/mysql" }
+rust_dbeaver_firebird = { path = "crates/drivers/firebird" }
+rust_dbeaver_mssql = { path = "crates/drivers/mssql" }
+rust_dbeaver_oracle = { path = "crates/drivers/oracle" }

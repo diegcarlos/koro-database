@@ -1,0 +1,15 @@
+[package]
+name = "rust_dbeaver_mssql"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Driver Microsoft SQL Server (Tiberius) para o KORO - Database Studio"
+
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+rust_dbeaver_core.workspace = true
+tiberius.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
