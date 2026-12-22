@@ -8,10 +8,6 @@
   Cliente desktop nativo de gerenciamento de bancos de dados construído em <strong>Rust</strong> e <strong>GPUI</strong> (GPU-accelerated UI framework), sem Electron, Tauri ou WebView.
 </p>
 
-<p align="center">
-  Identidade visual em laranja Rust (<code>#F97316</code>), temas Claro e Escuro, ícones <strong>Remix Icon</strong> e operações assíncronas em runtime Tokio para manter a interface sempre responsiva.
-</p>
-
 ---
 
 ## Funcionalidades Implementadas
@@ -144,54 +140,6 @@ Atualmente a suíte possui **41 testes unitários e de integração** passando (
 TEST_POSTGRES_URL="postgres://usuario:senha@localhost:5432/banco" \
   cargo test -p rust_dbeaver_postgres -- --ignored
 ```
-
----
-
-## Gerar Pacote `.rpm` (Fedora / RHEL / openSUSE)
-
-O repositório inclui metadados `[package.metadata.generate-rpm]` em [`crates/app/Cargo.toml`](crates/app/Cargo.toml), arquivo [`.desktop`](packaging/linux/koro-database-studio.desktop) e script automatizado:
-
-```bash
-cd rust-dbeaver
-./scripts/build-rpm.sh
-```
-
-O script instala `cargo-generate-rpm` caso não esteja disponível, compila em modo `--release`, remove símbolos de debug com `strip` e gera o pacote em `target/generate-rpm/`.
-
-Para instalar localmente no Fedora:
-
-```bash
-sudo dnf install ./target/generate-rpm/koro-database-studio-*.rpm
-```
-
-O binário é instalado como `/usr/bin/koro-database-studio`, acompanhado do ícone em `/usr/share/icons/hicolor/256x256/apps/koro-database-studio.png` e da entrada de menu em `/usr/share/applications/koro-database-studio.desktop`.
-
----
-
-## GitHub Actions e Releases Multiplataforma
-
-O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) compila automaticamente o aplicativo para **Linux** e **Windows** e publica os artefatos no **GitHub Releases** com `SHA256SUMS.txt`.
-
-### Como gerar um release
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-Também é possível disparar manualmente pela aba **Actions → Release Multiplataforma → Run workflow** (criando um *draft release*).
-
-### Artefatos gerados
-
-| Plataforma | Arquivo | Ferramenta |
-|---|---|---|
-| **Linux** | `koro-database-studio-*.rpm` | `cargo-generate-rpm` |
-| **Linux** | `koro-database-studio-*.deb` | `cargo-deb` |
-| **Linux** | `koro-database-studio-*-x86_64.AppImage` | [`scripts/build-appimage.sh`](scripts/build-appimage.sh) (`appimagetool`) |
-| **Windows** | `koro-database-studio-*-x86_64-portable.exe` | Binário release portátil |
-| **Windows** | `koro-database-studio-*-x86_64-setup.exe` | Inno Setup ([`packaging/windows/koro.iss`](packaging/windows/koro.iss)) |
-| **Windows** | `koro-database-studio-*-x86_64.msi` | WiX Toolset ([`packaging/windows/koro.wxs`](packaging/windows/koro.wxs)) |
-| **Todos** | `SHA256SUMS.txt` | `sha256sum` |
 
 ---
 
