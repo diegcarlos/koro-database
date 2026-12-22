@@ -1,0 +1,76 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="KORO - Database Studio"
+    Manufacturer="KORO"
+    Version="$(var.AppVersion)"
+    UpgradeCode="7c5b2f10-4b8e-4d19-9a3e-8f2c1a6d5e01"
+    Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do KORO - Database Studio já está instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="KoroIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="KoroIcon" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KORO Database Studio" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="KORO - Database Studio" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="d8e4a2b1-6c3f-4e92-8b71-0f4c9a2e1d03">
+        <File
+          Id="KoroExe"
+          Source="$(var.BinaryPath)"
+          Name="koro-database-studio.exe"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="a1f7c3d2-9e5b-4a84-b612-3e7d5c8a2f04">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="KORO - Database Studio"
+          Description="Cliente SQL e gerenciador de bancos de dados nativo em Rust e GPUI"
+          Target="[INSTALLFOLDER]koro-database-studio.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="KoroIcon" />
+        <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\KORO\DatabaseStudio"
+          Name="installed_start_menu"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="f2b8d4e3-1a6c-4f95-9c23-5a8e6d9b3c05">
+        <Shortcut
+          Id="ApplicationDesktopShortcut"
+          Name="KORO - Database Studio"
+          Description="Cliente SQL e gerenciador de bancos de dados nativo em Rust e GPUI"
+          Target="[INSTALLFOLDER]koro-database-studio.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="KoroIcon" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\KORO\DatabaseStudio"
+          Name="installed_desktop"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="KORO - Database Studio" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

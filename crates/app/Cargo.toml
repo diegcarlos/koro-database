@@ -35,3 +35,16 @@ assets = [
     { source = "../../packaging/linux/koro-database-studio.desktop", dest = "/usr/share/applications/koro-database-studio.desktop", mode = "644" },
     { source = "../../assets/logos/ico.png", dest = "/usr/share/icons/hicolor/256x256/apps/koro-database-studio.png", mode = "644" },
 ]
+
+[package.metadata.deb]
+name = "koro-database-studio"
+maintainer = "KORO - Database Studio"
+section = "database"
+priority = "optional"
+depends = "$auto"
+extended-description = "KORO - Database Studio: cliente SQL e gerenciador de bancos de dados nativo em Rust e GPUI."
+assets = [
+    ["../../target/release/rust-dbeaver", "usr/bin/koro-database-studio", "755"],
+    ["../../packaging/linux/koro-database-studio.desktop", "usr/share/applications/koro-database-studio.desktop", "644"],
+    ["../../assets/logos/ico.png", "usr/share/icons/hicolor/256x256/apps/koro-database-studio.png", "644"],
+]

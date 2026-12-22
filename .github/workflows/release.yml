@@ -1,0 +1,241 @@
+name: Release Multiplataforma
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão para o release (ex.: v0.1.0). Deixe vazio para usar Cargo.toml.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (.rpm, .deb, .AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolver versão
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            TAG="${{ inputs.version }}"
+          else
+            VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)"
+            TAG="v${VER}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Instalar dependências nativas do sistema (GPUI / Wayland / X11 / Vulkan)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libssl-dev \
+            rpm \
+            fakeroot \
+            file
+
+      - name: Instalar toolchain Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Instalar cargo-generate-rpm e cargo-deb
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm,cargo-deb
+
+      - name: Compilar release Linux
+        run: |
+          cargo build --release -p rust_dbeaver_app
+          strip -s target/release/rust-dbeaver
+
+      - name: Empacotar .rpm
+        run: cargo generate-rpm -p crates/app
+
+      - name: Empacotar .deb
+        run: cargo deb -p rust_dbeaver_app --no-build
+
+      - name: Baixar appimagetool e empacotar .AppImage
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGETOOL=/tmp/appimagetool bash scripts/build-appimage.sh
+
+      - name: Coletar artefatos Linux
+        run: |
+          mkdir -p dist
+          cp target/generate-rpm/*.rpm dist/
+          cp target/debian/*.deb dist/
+          cp target/appimage/*.AppImage dist/
+          ls -lh dist/
+
+      - name: Upload artefatos Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: koro-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (.msi, .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolver versão
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.version }}" -ne "") {
+            $tag = "${{ inputs.version }}"
+          } else {
+            $line = (Get-Content Cargo.toml | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1)
+            $ver = $line.Matches.Groups[1].Value
+            $tag = "v$ver"
+          }
+          $version = $tag.TrimStart('v')
+          # WiX exige versão numérica X.Y.Z (sem sufixo pre-release)
+          $msiVersion = ($version -split '-')[0]
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "msi_version=$msiVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Instalar toolchain Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compilar release Windows
+        run: cargo build --release -p rust_dbeaver_app
+
+      - name: Preparar .exe portátil
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = "${{ steps.meta.outputs.version }}"
+          Copy-Item "target\release\rust-dbeaver.exe" "dist\koro-database-studio-$ver-x86_64-portable.exe"
+
+      - name: Gerar instalador .exe (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) {
+              $isccPath = $candidate
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          $ver = "${{ steps.meta.outputs.version }}"
+          $bin = (Resolve-Path "target\release\rust-dbeaver.exe").Path
+          $ico = (Resolve-Path "packaging\windows\koro.ico").Path
+          $out = (Resolve-Path "dist").Path
+          & $isccPath "/DMyAppVersion=$ver" "/DBinaryPath=$bin" "/DIconPath=$ico" "/DOutputDir=$out" "packaging\windows\koro.iss"
+
+      - name: Instalar WiX Toolset e gerar .msi
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.*
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          $msiVer = "${{ steps.meta.outputs.msi_version }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $bin = (Resolve-Path "target\release\rust-dbeaver.exe").Path
+          $ico = (Resolve-Path "packaging\windows\koro.ico").Path
+          wix build "packaging\windows\koro.wxs" `
+            -d "AppVersion=$msiVer" `
+            -d "BinaryPath=$bin" `
+            -d "IconPath=$ico" `
+            -o "dist\koro-database-studio-$ver-x86_64.msi"
+          Get-ChildItem dist\
+
+      - name: Upload artefatos Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: koro-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publicar GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolver tag do release
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            TAG="${{ inputs.version }}"
+          else
+            VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Baixar artefatos
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Gerar SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Criar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: KORO - Database Studio ${{ steps.meta.outputs.tag }}
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          generate_release_notes: true
+          files: release-assets/*

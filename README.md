@@ -168,6 +168,33 @@ O binário é instalado como `/usr/bin/koro-database-studio`, acompanhado do íc
 
 ---
 
+## GitHub Actions e Releases Multiplataforma
+
+O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) compila automaticamente o aplicativo para **Linux** e **Windows** e publica os artefatos no **GitHub Releases** com `SHA256SUMS.txt`.
+
+### Como gerar um release
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Também é possível disparar manualmente pela aba **Actions → Release Multiplataforma → Run workflow** (criando um *draft release*).
+
+### Artefatos gerados
+
+| Plataforma | Arquivo | Ferramenta |
+|---|---|---|
+| **Linux** | `koro-database-studio-*.rpm` | `cargo-generate-rpm` |
+| **Linux** | `koro-database-studio-*.deb` | `cargo-deb` |
+| **Linux** | `koro-database-studio-*-x86_64.AppImage` | [`scripts/build-appimage.sh`](scripts/build-appimage.sh) (`appimagetool`) |
+| **Windows** | `koro-database-studio-*-x86_64-portable.exe` | Binário release portátil |
+| **Windows** | `koro-database-studio-*-x86_64-setup.exe` | Inno Setup ([`packaging/windows/koro.iss`](packaging/windows/koro.iss)) |
+| **Windows** | `koro-database-studio-*-x86_64.msi` | WiX Toolset ([`packaging/windows/koro.wxs`](packaging/windows/koro.wxs)) |
+| **Todos** | `SHA256SUMS.txt` | `sha256sum` |
+
+---
+
 ## Atalhos de Teclado Padrão
 
 Todos os atalhos globais abaixo podem ser personalizados em **Preferências → Atalhos** (`Ctrl+,`):
