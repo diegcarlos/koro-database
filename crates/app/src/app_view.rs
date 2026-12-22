@@ -18,8 +18,9 @@ use rust_dbeaver_core::{
     parse_json_rows,
 };
 use rust_dbeaver_sql::{
-    CompletionItem, SqlDialect, TokenKind, format_sql, line_col_to_byte_offset, split_statements,
-    statement_at_offset, suggest_completions, toggle_line_comment, tokenize_line,
+    CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql, line_col_to_byte_offset,
+    should_auto_trigger, split_statements, statement_at_offset, suggest_completions_for_dialect,
+    toggle_line_comment, tokenize_line,
 };
 use rust_dbeaver_storage::{
     ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore, JsonSessionStore,
@@ -637,6 +638,24 @@ impl RootView {
             .or_else(|| self.state.connected_ids.iter().copied().next())
     }
 
+    fn active_sql_dialect(&self) -> SqlDialect {
+        let Some(conn_id) = self.active_sql_connection_id() else {
+            return SqlDialect::Generic;
+        };
+        let Some(profile) = self.state.connections.iter().find(|c| c.id == conn_id) else {
+            return SqlDialect::Generic;
+        };
+        match profile.driver {
+            DriverKind::PostgreSql | DriverKind::CockroachDb => SqlDialect::PostgreSql,
+            DriverKind::MySql | DriverKind::MariaDb => SqlDialect::MySql,
+            DriverKind::Sqlite => SqlDialect::Sqlite,
+            DriverKind::Firebird => SqlDialect::Firebird,
+            DriverKind::SqlServer => SqlDialect::SqlServer,
+            DriverKind::Oracle => SqlDialect::Oracle,
+            _ => SqlDialect::Generic,
+        }
+    }
+
     fn run_sql(&mut self, full_script: bool, cx: &mut Context<Self>) {
         let tab_idx = self.state.active_tab;
         let Some(conn_id) = self.active_sql_connection_id() else {
@@ -858,6 +877,10 @@ impl RootView {
     }
 
     fn trigger_autocomplete(&mut self, cx: &mut Context<Self>) {
+        self.refresh_autocomplete(false, cx);
+    }
+
+    fn refresh_autocomplete(&mut self, auto_triggered: bool, cx: &mut Context<Self>) {
         let Some(WorkspaceTab::SqlEditor {
             content,
             cursor_line,
@@ -865,17 +888,30 @@ impl RootView {
             ..
         }) = self.state.active_tab_ref()
         else {
+            self.autocomplete_items.clear();
             return;
         };
         let offset = line_col_to_byte_offset(content, *cursor_line, *cursor_col);
+        if auto_triggered && !should_auto_trigger(content, offset) {
+            if !self.autocomplete_items.is_empty() {
+                self.autocomplete_items.clear();
+                cx.notify();
+            }
+            return;
+        }
         let roots = self
             .active_sql_connection_id()
             .and_then(|id| self.state.navigator_trees.get(&id))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let catalog = collect_catalog_hints(roots);
-        self.autocomplete_items = suggest_completions(content, offset, &catalog);
-        self.autocomplete_selected = 0;
+        let dialect = self.active_sql_dialect();
+        self.autocomplete_items = suggest_completions_for_dialect(content, offset, &catalog, dialect);
+        if self.autocomplete_items.is_empty() {
+            self.autocomplete_selected = 0;
+        } else if self.autocomplete_selected >= self.autocomplete_items.len() {
+            self.autocomplete_selected = 0;
+        }
         cx.notify();
     }
 
@@ -891,10 +927,11 @@ impl RootView {
             ..
         }) = self.state.tabs.get_mut(self.state.active_tab)
         {
-            apply_completion(content, cursor_line, cursor_col, &item.label);
+            apply_completion(content, cursor_line, cursor_col, &item.insert_text);
             *dirty = true;
         }
         self.autocomplete_items.clear();
+        self.autocomplete_selected = 0;
         cx.notify();
     }
 
@@ -2201,6 +2238,8 @@ impl RootView {
         }
 
         let mut anchor = self.editor_selection_anchor;
+        let ac_was_open = !self.autocomplete_items.is_empty();
+        let mut ac_action: Option<bool> = None; // Some(true) = refresh auto, Some(false) = clear
         let Some(WorkspaceTab::SqlEditor {
             content,
             cursor_line,
@@ -2228,25 +2267,34 @@ impl RootView {
                 clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                 insert_newline_with_indent(content, cursor_line, cursor_col);
                 *dirty = true;
+                ac_action = Some(false);
             }
             "backspace" => {
                 if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
                     backspace_at(content, cursor_line, cursor_col);
                 }
                 *dirty = true;
+                if ac_was_open {
+                    ac_action = Some(true);
+                }
             }
             "delete" => {
                 if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
                     delete_at(content, *cursor_line, *cursor_col);
                 }
                 *dirty = true;
+                if ac_was_open {
+                    ac_action = Some(true);
+                }
             }
             "tab" => {
                 clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                 insert_text_at(content, cursor_line, cursor_col, "    ");
                 *dirty = true;
+                ac_action = Some(false);
             }
             "left" | "right" | "up" | "down" | "home" | "end" => {
+                ac_action = Some(false);
                 if mods.shift {
                     if anchor.is_none() {
                         anchor = Some((*cursor_line, *cursor_col));
@@ -2313,12 +2361,27 @@ impl RootView {
                     clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                     insert_text_at(content, cursor_line, cursor_col, ch);
                     *dirty = true;
+                    let triggers_ac = ch
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$');
+                    ac_action = Some(triggers_ac);
                 } else {
                     return;
                 }
             }
         }
         self.editor_selection_anchor = anchor;
+        match ac_action {
+            Some(true) => {
+                self.refresh_autocomplete(true, cx);
+                return;
+            }
+            Some(false) => {
+                self.autocomplete_items.clear();
+                self.autocomplete_selected = 0;
+            }
+            None => {}
+        }
         cx.notify();
     }
 
@@ -5566,7 +5629,7 @@ impl RootView {
                             .map(|a| ordered_selection(a, (cursor_line, cursor_col)));
                         let line_is_selected = sel_range
                             .is_some_and(|(start, end)| line_idx >= start.0 && line_idx <= end.0);
-                        let tokens = tokenize_line(&line_text, SqlDialect::PostgreSql);
+                        let tokens = tokenize_line(&line_text, self.active_sql_dialect());
                         let line_with_cursor = if is_current_line && self.editor_focused {
                             let chars: Vec<char> = line_text.chars().collect();
                             let split = cursor_col.min(chars.len());
@@ -5680,15 +5743,18 @@ impl RootView {
                             )
                     })),
             )
-            // Popup de autocomplete
+            // Popup de autocomplete contextual por dialeto
             .when(!self.autocomplete_items.is_empty(), |s| {
+                let dialect_label = self.active_sql_dialect().label();
+                let popup_top = (76.0 + (cursor_line as f32) * 20.0).min(280.0);
+                let popup_left = (52.0 + (cursor_col as f32) * 7.2).min(460.0);
                 s.child(
                     div()
                         .absolute()
-                        .top(px(76.0))
-                        .left(px(52.0))
-                        .w(px(300.0))
-                        .max_h(px(220.0))
+                        .top(px(popup_top))
+                        .left(px(popup_left))
+                        .w(px(360.0))
+                        .max_h(px(280.0))
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(palette.primary)
@@ -5697,13 +5763,43 @@ impl RootView {
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(2.0))
+                                .border_b_1()
+                                .border_color(palette.border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(palette.primary)
+                                        .child(format!("Sugestões · {dialect_label}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .child(format!("{} itens", self.autocomplete_items.len())),
+                                ),
+                        )
                         .children(
                             self.autocomplete_items
                                 .iter()
                                 .enumerate()
-                                .take(8)
+                                .take(10)
                                 .map(|(idx, item)| {
                                     let selected = idx == self.autocomplete_selected;
+                                    let badge_color = match item.kind {
+                                        CompletionKind::Table => palette.primary,
+                                        CompletionKind::Column => palette.success,
+                                        CompletionKind::Schema => palette.warning,
+                                        CompletionKind::Function => palette.primary_hover,
+                                        CompletionKind::Keyword => palette.text_secondary,
+                                        CompletionKind::Snippet => palette.text_primary,
+                                    };
                                     div()
                                         .id(SharedString::from(format!("ac-{idx}")))
                                         .px_2()
@@ -5715,6 +5811,7 @@ impl RootView {
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.accept_autocomplete(idx, cx);
@@ -5724,16 +5821,19 @@ impl RootView {
                                                 .flex()
                                                 .items_center()
                                                 .gap_2()
+                                                .min_w_0()
                                                 .child(
                                                     div()
+                                                        .w(px(28.0))
                                                         .text_xs()
-                                                        .text_color(palette.primary)
+                                                        .text_color(badge_color)
                                                         .child(item.kind.label()),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .text_color(palette.text_primary)
+                                                        .truncate()
                                                         .child(item.label.clone()),
                                                 ),
                                         )
@@ -5741,9 +5841,20 @@ impl RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(palette.text_secondary)
+                                                .flex_shrink_0()
                                                 .child(item.detail.clone()),
                                         )
                                 }),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .pt(px(2.0))
+                                .border_t_1()
+                                .border_color(palette.border)
+                                .text_xs()
+                                .text_color(palette.text_secondary)
+                                .child("↑↓ navegar · Tab/Enter aceitar · Esc fechar"),
                         ),
                 )
             })

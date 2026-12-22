@@ -1,35 +1,72 @@
 use rust_dbeaver_core::{MetadataNode, MetadataNodeKind};
 use rust_dbeaver_sql::{CatalogHints, line_col_to_byte_offset};
 
-/// Coleta schemas, tabelas e colunas já carregados na árvore de metadados para autocomplete.
+/// Coleta schemas, tabelas, colunas (agrupadas por schema/tabela) e funções
+/// já carregados na árvore de metadados para autocomplete contextual.
 pub fn collect_catalog_hints(roots: &[MetadataNode]) -> CatalogHints {
     let mut hints = CatalogHints::default();
     for node in roots {
-        visit_node(node, &mut hints);
+        visit_node(node, None, None, &mut hints);
     }
     hints.schemas.sort();
     hints.schemas.dedup();
     hints.tables.sort();
     hints.tables.dedup();
+    hints.functions.sort();
+    hints.functions.dedup();
+    for list in hints.schema_tables.values_mut() {
+        list.sort();
+        list.dedup();
+    }
     hints
 }
 
-fn visit_node(node: &MetadataNode, hints: &mut CatalogHints) {
+fn visit_node(
+    node: &MetadataNode,
+    current_schema: Option<&str>,
+    current_table: Option<&str>,
+    hints: &mut CatalogHints,
+) {
+    let mut next_schema = current_schema;
+    let mut next_table = current_table;
+
     match node.kind {
-        MetadataNodeKind::Schema => hints.schemas.push(node.name.clone()),
+        MetadataNodeKind::Schema => {
+            hints.schemas.push(node.name.clone());
+            next_schema = Some(node.name.as_str());
+        }
         MetadataNodeKind::Table
         | MetadataNodeKind::View
-        | MetadataNodeKind::MaterializedView => hints.tables.push(node.name.clone()),
+        | MetadataNodeKind::MaterializedView => {
+            hints.tables.push(node.name.clone());
+            if let Some(sch) = current_schema.or(node.schema.as_deref()) {
+                hints
+                    .schema_tables
+                    .entry(sch.to_ascii_lowercase())
+                    .or_default()
+                    .push(node.name.clone());
+            }
+            next_table = Some(node.name.as_str());
+        }
         MetadataNodeKind::Column => {
-            hints.columns.push((
-                node.name.clone(),
-                node.detail.clone().unwrap_or_else(|| "col".into()),
-            ));
+            let ty = node.detail.clone().unwrap_or_else(|| "col".into());
+            hints.columns.push((node.name.clone(), ty.clone()));
+            if let Some(tbl) = current_table {
+                hints
+                    .table_columns
+                    .entry(tbl.to_ascii_lowercase())
+                    .or_default()
+                    .push((node.name.clone(), ty));
+            }
+        }
+        MetadataNodeKind::Function | MetadataNodeKind::Procedure => {
+            hints.functions.push(node.name.clone());
         }
         _ => {}
     }
+
     for child in &node.children {
-        visit_node(child, hints);
+        visit_node(child, next_schema, next_table, hints);
     }
 }
 

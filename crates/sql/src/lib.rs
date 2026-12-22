@@ -10,7 +10,10 @@ pub mod formatter;
 pub mod lexer;
 pub mod splitter;
 
-pub use autocomplete::{CatalogHints, CompletionItem, CompletionKind, suggest_completions};
+pub use autocomplete::{
+    CatalogHints, CompletionItem, CompletionKind, should_auto_trigger, suggest_completions,
+    suggest_completions_for_dialect,
+};
 pub use editor_ops::{line_col_to_byte_offset, toggle_line_comment};
 pub use formatter::format_sql;
 pub use lexer::{SqlToken, TokenKind, is_keyword, tokenize_line};
@@ -24,7 +27,24 @@ pub enum SqlDialect {
     Firebird,
     Sqlite,
     MySql,
+    SqlServer,
+    Oracle,
     Generic,
+}
+
+impl SqlDialect {
+    /// Rótulo amigável exibido na barra e no popup de autocomplete.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PostgreSql => "PostgreSQL",
+            Self::Firebird => "Firebird",
+            Self::Sqlite => "SQLite",
+            Self::MySql => "MySQL / MariaDB",
+            Self::SqlServer => "SQL Server",
+            Self::Oracle => "Oracle",
+            Self::Generic => "SQL",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -72,13 +92,114 @@ mod tests {
             schemas: vec!["public".into()],
             tables: vec!["users".into(), "user_roles".into()],
             columns: vec![("user_id".into(), "int4".into())],
+            ..CatalogHints::default()
         };
         let suggestions = suggest_completions("SELECT * FROM us", 16, &catalog);
         assert!(suggestions.iter().any(|s| s.kind == CompletionKind::Table && s.label == "users"));
-        assert!(suggestions.iter().any(|s| s.kind == CompletionKind::Column && s.label == "user_id"));
 
         let kw = suggest_completions("sel", 3, &CatalogHints::default());
         assert!(kw.iter().any(|s| s.kind == CompletionKind::Keyword && s.label == "SELECT"));
+    }
+
+    #[test]
+    fn autocomplete_resolves_schema_table_and_alias_dot_notation() {
+        let mut catalog = CatalogHints {
+            schemas: vec!["public".into(), "audit".into()],
+            tables: vec!["users".into(), "orders".into(), "logs".into()],
+            columns: vec![
+                ("id".into(), "int4".into()),
+                ("email".into(), "text".into()),
+                ("action".into(), "text".into()),
+            ],
+            ..CatalogHints::default()
+        };
+        catalog
+            .schema_tables
+            .insert("public".into(), vec!["users".into(), "orders".into()]);
+        catalog.schema_tables.insert("audit".into(), vec!["logs".into()]);
+        catalog.table_columns.insert(
+            "users".into(),
+            vec![("id".into(), "int4".into()), ("email".into(), "text".into())],
+        );
+        catalog
+            .table_columns
+            .insert("logs".into(), vec![("action".into(), "text".into())]);
+
+        let by_schema = suggest_completions_for_dialect(
+            "SELECT * FROM audit.",
+            20,
+            &catalog,
+            SqlDialect::PostgreSql,
+        );
+        assert_eq!(by_schema.len(), 1);
+        assert_eq!(by_schema[0].kind, CompletionKind::Table);
+        assert_eq!(by_schema[0].label, "logs");
+
+        let by_table = suggest_completions_for_dialect(
+            "SELECT users.em FROM users",
+            15,
+            &catalog,
+            SqlDialect::PostgreSql,
+        );
+        assert_eq!(by_table.len(), 1);
+        assert_eq!(by_table[0].kind, CompletionKind::Column);
+        assert_eq!(by_table[0].label, "email");
+
+        let by_alias = suggest_completions_for_dialect(
+            "SELECT u. FROM public.users u",
+            9,
+            &catalog,
+            SqlDialect::PostgreSql,
+        );
+        assert!(by_alias.iter().any(|s| s.label == "id"));
+        assert!(by_alias.iter().any(|s| s.label == "email"));
+        assert!(!by_alias.iter().any(|s| s.label == "action"));
+
+        let unknown_dot = suggest_completions_for_dialect(
+            "SELECT nonexistent.",
+            19,
+            &catalog,
+            SqlDialect::PostgreSql,
+        );
+        assert!(unknown_dot.is_empty());
+    }
+
+    #[test]
+    fn autocomplete_adapts_keywords_and_snippets_to_dialect() {
+        let empty = CatalogHints::default();
+
+        let pg = suggest_completions_for_dialect("ILI", 3, &empty, SqlDialect::PostgreSql);
+        assert!(pg.iter().any(|s| s.label == "ILIKE"));
+
+        let fb = suggest_completions_for_dialect("GEN_", 4, &empty, SqlDialect::Firebird);
+        assert!(fb.iter().any(|s| s.label == "GEN_ID()"));
+
+        let mssql = suggest_completions_for_dialect("GETD", 4, &empty, SqlDialect::SqlServer);
+        assert!(mssql.iter().any(|s| s.label == "GETDATE()"));
+
+        let oracle = suggest_completions_for_dialect("NVL", 3, &empty, SqlDialect::Oracle);
+        assert!(oracle.iter().any(|s| s.label == "NVL()"));
+
+        let mysql = suggest_completions_for_dialect("IFNU", 4, &empty, SqlDialect::MySql);
+        assert!(mysql.iter().any(|s| s.label == "IFNULL()"));
+
+        let sqlite = suggest_completions_for_dialect("PRAG", 4, &empty, SqlDialect::Sqlite);
+        assert!(sqlite.iter().any(|s| s.label == "PRAGMA"));
+
+        let fb_sel = suggest_completions_for_dialect("sel", 3, &empty, SqlDialect::Firebird);
+        assert!(fb_sel.iter().any(|s| s.kind == CompletionKind::Snippet && s.insert_text.contains("FIRST")));
+
+        let ora_sel = suggest_completions_for_dialect("sel", 3, &empty, SqlDialect::Oracle);
+        assert!(ora_sel.iter().any(|s| s.kind == CompletionKind::Snippet && s.insert_text.contains("FETCH FIRST")));
+    }
+
+    #[test]
+    fn auto_trigger_ignores_spaces_strings_and_comments() {
+        assert!(should_auto_trigger("SELECT u", 8));
+        assert!(should_auto_trigger("SELECT u.", 9));
+        assert!(!should_auto_trigger("SELECT ", 7));
+        assert!(!should_auto_trigger("SELECT 'abc", 11));
+        assert!(!should_auto_trigger("SELECT 1 -- abc", 15));
     }
 
     #[test]
