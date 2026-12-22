@@ -101,11 +101,11 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("KORO - Database Studio".into()),
-                        appears_transparent: false,
+                        appears_transparent: true,
                         traffic_light_position: None,
                     }),
                     app_id: Some("koro-database-studio".into()),
-                    window_decorations: Some(WindowDecorations::Server),
+                    window_decorations: Some(WindowDecorations::Client),
                     focus: true,
                     show: true,
                     ..Default::default()

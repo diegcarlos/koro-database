@@ -4871,6 +4871,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "image",
  "rust_dbeaver_core",
  "rust_dbeaver_mysql",
  "rust_dbeaver_postgres",

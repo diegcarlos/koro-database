@@ -1,7 +1,14 @@
 use std::borrow::Cow;
+use std::io::Cursor;
+use std::sync::OnceLock;
 
 use anyhow::Result;
-use gpui::{AssetSource, Img, ObjectFit, Rgba, SharedString, Styled, StyledImage, Svg, img, px, svg};
+use gpui::{
+    AssetSource, Div, ObjectFit, ParentElement, Rgba, SharedString, Styled, StyledImage, Svg, div,
+    img, px, svg,
+};
+use image::ImageFormat;
+use image::imageops::FilterType;
 use rust_dbeaver_core::DriverKind;
 
 /// Caminho lógico do ícone oficial do app dentro de `RemixAssets`.
@@ -21,6 +28,38 @@ pub fn driver_logo_path(kind: DriverKind) -> &'static str {
         DriverKind::SqlServer => "logos/database/sqlserver.png",
         DriverKind::Oracle | DriverKind::H2 => "logos/database/oracle.png",
     }
+}
+
+/// Redimensiona uma imagem PNG/WebP em memória com `Lanczos3` para evitar
+/// serrilhado ou estouro de GPU ao exibir logos de alta resolução em ícones pequenos.
+fn resample_png(raw: &'static [u8], max_w: u32, max_h: u32) -> Vec<u8> {
+    let Ok(decoded) = image::load_from_memory(raw) else {
+        return raw.to_vec();
+    };
+    let resized = if decoded.width() > max_w || decoded.height() > max_h {
+        decoded.resize(max_w, max_h, FilterType::Lanczos3)
+    } else {
+        decoded
+    };
+    let mut buf = Vec::new();
+    if resized
+        .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+        .is_ok()
+    {
+        buf
+    } else {
+        raw.to_vec()
+    }
+}
+
+fn cached_png(
+    slot: &'static OnceLock<Vec<u8>>,
+    raw: &'static [u8],
+    max_w: u32,
+    max_h: u32,
+) -> &'static [u8] {
+    slot.get_or_init(|| resample_png(raw, max_w, max_h))
+        .as_slice()
 }
 
 /// Nomes tipados dos ícones oficiais do Remix Icon embutidos no binário.
@@ -159,75 +198,196 @@ impl IconName {
     ];
 }
 
-/// Fonte de assets estáticos do GPUI contendo os SVGs oficiais do Remix Icon.
+/// Fonte de assets estáticos do GPUI contendo os SVGs do Remix Icon e os logos otimizados.
 pub struct RemixAssets;
 
 impl AssetSource for RemixAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        static ICO_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static LOGO_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static PG_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static MYSQL_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static MARIA_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static SQLITE_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static FB_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static MSSQL_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+        static ORACLE_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+
         let bytes: Option<&'static [u8]> = match path {
-            "icons/remix/add-line.svg" => Some(include_bytes!("../../../assets/icons/remix/add-line.svg")),
-            "icons/remix/close-line.svg" => Some(include_bytes!("../../../assets/icons/remix/close-line.svg")),
-            "icons/remix/refresh-line.svg" => Some(include_bytes!("../../../assets/icons/remix/refresh-line.svg")),
-            "icons/remix/search-line.svg" => Some(include_bytes!("../../../assets/icons/remix/search-line.svg")),
-            "icons/remix/settings-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/settings-3-line.svg")),
-            "icons/remix/delete-bin-line.svg" => Some(include_bytes!("../../../assets/icons/remix/delete-bin-line.svg")),
-            "icons/remix/database-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/database-2-line.svg")),
-            "icons/remix/play-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/play-fill.svg")),
-            "icons/remix/stop-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/stop-fill.svg")),
-            "icons/remix/file-code-line.svg" => Some(include_bytes!("../../../assets/icons/remix/file-code-line.svg")),
-            "icons/remix/folder-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/folder-3-line.svg")),
-            "icons/remix/table-2.svg" => Some(include_bytes!("../../../assets/icons/remix/table-2.svg")),
-            "icons/remix/terminal-box-line.svg" => Some(include_bytes!("../../../assets/icons/remix/terminal-box-line.svg")),
-            "icons/remix/command-line.svg" => Some(include_bytes!("../../../assets/icons/remix/command-line.svg")),
-            "icons/remix/message-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/message-2-line.svg")),
-            "icons/remix/sun-line.svg" => Some(include_bytes!("../../../assets/icons/remix/sun-line.svg")),
-            "icons/remix/moon-line.svg" => Some(include_bytes!("../../../assets/icons/remix/moon-line.svg")),
-            "icons/remix/layout-left-line.svg" => Some(include_bytes!("../../../assets/icons/remix/layout-left-line.svg")),
-            "icons/remix/layout-bottom-line.svg" => Some(include_bytes!("../../../assets/icons/remix/layout-bottom-line.svg")),
-            "icons/remix/arrow-right-s-line.svg" => Some(include_bytes!("../../../assets/icons/remix/arrow-right-s-line.svg")),
-            "icons/remix/arrow-down-s-line.svg" => Some(include_bytes!("../../../assets/icons/remix/arrow-down-s-line.svg")),
-            "icons/remix/star-line.svg" => Some(include_bytes!("../../../assets/icons/remix/star-line.svg")),
-            "icons/remix/star-fill.svg" => Some(include_bytes!("../../../assets/icons/remix/star-fill.svg")),
-            "icons/remix/edit-line.svg" => Some(include_bytes!("../../../assets/icons/remix/edit-line.svg")),
-            "icons/remix/file-copy-line.svg" => Some(include_bytes!("../../../assets/icons/remix/file-copy-line.svg")),
-            "icons/remix/plug-line.svg" => Some(include_bytes!("../../../assets/icons/remix/plug-line.svg")),
-            "icons/remix/plug-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/plug-2-line.svg")),
-            "icons/remix/lock-line.svg" => Some(include_bytes!("../../../assets/icons/remix/lock-line.svg")),
-            "icons/remix/shield-check-line.svg" => Some(include_bytes!("../../../assets/icons/remix/shield-check-line.svg")),
-            "icons/remix/eye-line.svg" => Some(include_bytes!("../../../assets/icons/remix/eye-line.svg")),
-            "icons/remix/functions.svg" => Some(include_bytes!("../../../assets/icons/remix/functions.svg")),
-            "icons/remix/list-ordered.svg" => Some(include_bytes!("../../../assets/icons/remix/list-ordered.svg")),
-            "icons/remix/flashlight-line.svg" => Some(include_bytes!("../../../assets/icons/remix/flashlight-line.svg")),
-            "icons/remix/user-line.svg" => Some(include_bytes!("../../../assets/icons/remix/user-line.svg")),
-            "icons/remix/key-2-line.svg" => Some(include_bytes!("../../../assets/icons/remix/key-2-line.svg")),
-            "icons/remix/filter-3-line.svg" => Some(include_bytes!("../../../assets/icons/remix/filter-3-line.svg")),
-            "icons/remix/save-line.svg" => Some(include_bytes!("../../../assets/icons/remix/save-line.svg")),
-            "icons/remix/folder-open-line.svg" => Some(include_bytes!("../../../assets/icons/remix/folder-open-line.svg")),
-            "icons/remix/history-line.svg" => Some(include_bytes!("../../../assets/icons/remix/history-line.svg")),
-            "icons/remix/magic-line.svg" => Some(include_bytes!("../../../assets/icons/remix/magic-line.svg")),
-            BRAND_ICON_PATH => Some(include_bytes!("../../../assets/logos/ico.png")),
-            BRAND_LOGO_PATH => Some(include_bytes!("../../../assets/logos/logo.png")),
-            "logos/database/postgress.png" => {
-                Some(include_bytes!("../../../assets/logos/database/postgress.png"))
+            "icons/remix/add-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/add-line.svg"))
             }
-            "logos/database/mysql.png" => {
-                Some(include_bytes!("../../../assets/logos/database/mysql.png"))
+            "icons/remix/close-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/close-line.svg"))
             }
-            "logos/database/mariadb.png" => {
-                Some(include_bytes!("../../../assets/logos/database/mariadb.png"))
+            "icons/remix/refresh-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/refresh-line.svg"
+            )),
+            "icons/remix/search-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/search-line.svg"
+            )),
+            "icons/remix/settings-3-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/settings-3-line.svg"
+            )),
+            "icons/remix/delete-bin-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/delete-bin-line.svg"
+            )),
+            "icons/remix/database-2-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/database-2-line.svg"
+            )),
+            "icons/remix/play-fill.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/play-fill.svg"))
             }
-            "logos/database/sqlite.png" => {
-                Some(include_bytes!("../../../assets/logos/database/sqlite.png"))
+            "icons/remix/stop-fill.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/stop-fill.svg"))
             }
-            "logos/database/firebird.png" => {
-                Some(include_bytes!("../../../assets/logos/database/firebird.png"))
+            "icons/remix/file-code-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/file-code-line.svg"
+            )),
+            "icons/remix/folder-3-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/folder-3-line.svg"
+            )),
+            "icons/remix/table-2.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/table-2.svg"))
             }
-            "logos/database/sqlserver.png" => {
-                Some(include_bytes!("../../../assets/logos/database/sqlserver.png"))
+            "icons/remix/terminal-box-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/terminal-box-line.svg"
+            )),
+            "icons/remix/command-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/command-line.svg"
+            )),
+            "icons/remix/message-2-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/message-2-line.svg"
+            )),
+            "icons/remix/sun-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/sun-line.svg"))
             }
-            "logos/database/oracle.png" => {
-                Some(include_bytes!("../../../assets/logos/database/oracle.png"))
+            "icons/remix/moon-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/moon-line.svg"))
             }
+            "icons/remix/layout-left-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/layout-left-line.svg"
+            )),
+            "icons/remix/layout-bottom-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/layout-bottom-line.svg"
+            )),
+            "icons/remix/arrow-right-s-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/arrow-right-s-line.svg"
+            )),
+            "icons/remix/arrow-down-s-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/arrow-down-s-line.svg"
+            )),
+            "icons/remix/star-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/star-line.svg"))
+            }
+            "icons/remix/star-fill.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/star-fill.svg"))
+            }
+            "icons/remix/edit-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/edit-line.svg"))
+            }
+            "icons/remix/file-copy-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/file-copy-line.svg"
+            )),
+            "icons/remix/plug-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/plug-line.svg"))
+            }
+            "icons/remix/plug-2-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/plug-2-line.svg"
+            )),
+            "icons/remix/lock-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/lock-line.svg"))
+            }
+            "icons/remix/shield-check-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/shield-check-line.svg"
+            )),
+            "icons/remix/eye-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/eye-line.svg"))
+            }
+            "icons/remix/functions.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/functions.svg"))
+            }
+            "icons/remix/list-ordered.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/list-ordered.svg"
+            )),
+            "icons/remix/flashlight-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/flashlight-line.svg"
+            )),
+            "icons/remix/user-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/user-line.svg"))
+            }
+            "icons/remix/key-2-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/key-2-line.svg"))
+            }
+            "icons/remix/filter-3-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/filter-3-line.svg"
+            )),
+            "icons/remix/save-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/save-line.svg"))
+            }
+            "icons/remix/folder-open-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/folder-open-line.svg"
+            )),
+            "icons/remix/history-line.svg" => Some(include_bytes!(
+                "../../../assets/icons/remix/history-line.svg"
+            )),
+            "icons/remix/magic-line.svg" => {
+                Some(include_bytes!("../../../assets/icons/remix/magic-line.svg"))
+            }
+            BRAND_ICON_PATH => Some(cached_png(
+                &ICO_CACHE,
+                include_bytes!("../../../assets/logos/ico.png"),
+                64,
+                64,
+            )),
+            BRAND_LOGO_PATH => Some(cached_png(
+                &LOGO_CACHE,
+                include_bytes!("../../../assets/logos/logo.png"),
+                480,
+                160,
+            )),
+            "logos/database/postgress.png" => Some(cached_png(
+                &PG_CACHE,
+                include_bytes!("../../../assets/logos/database/postgress.png"),
+                64,
+                64,
+            )),
+            "logos/database/mysql.png" => Some(cached_png(
+                &MYSQL_CACHE,
+                include_bytes!("../../../assets/logos/database/mysql.png"),
+                64,
+                64,
+            )),
+            "logos/database/mariadb.png" => Some(cached_png(
+                &MARIA_CACHE,
+                include_bytes!("../../../assets/logos/database/mariadb.png"),
+                64,
+                64,
+            )),
+            "logos/database/sqlite.png" => Some(cached_png(
+                &SQLITE_CACHE,
+                include_bytes!("../../../assets/logos/database/sqlite.png"),
+                64,
+                64,
+            )),
+            "logos/database/firebird.png" => Some(cached_png(
+                &FB_CACHE,
+                include_bytes!("../../../assets/logos/database/firebird.png"),
+                64,
+                64,
+            )),
+            "logos/database/sqlserver.png" => Some(cached_png(
+                &MSSQL_CACHE,
+                include_bytes!("../../../assets/logos/database/sqlserver.png"),
+                64,
+                64,
+            )),
+            "logos/database/oracle.png" => Some(cached_png(
+                &ORACLE_CACHE,
+                include_bytes!("../../../assets/logos/database/oracle.png"),
+                64,
+                64,
+            )),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -252,26 +412,65 @@ pub fn icon(name: IconName, size_px: f32, color: Rgba) -> Svg {
         .text_color(color)
 }
 
-/// Renderiza o ícone da marca KORO mantendo a proporção original (`461x400`).
-pub fn brand_icon(height_px: f32) -> Img {
-    img(SharedString::from(BRAND_ICON_PATH))
+/// Renderiza o ícone da marca KORO em container rígido para evitar estouro de layout.
+pub fn brand_icon(height_px: f32) -> Div {
+    let width_px = height_px * (461.0 / 400.0);
+    div()
+        .w(px(width_px))
         .h(px(height_px))
-        .w(px(height_px * (461.0 / 400.0)))
+        .max_w(px(width_px))
+        .max_h(px(height_px))
+        .overflow_hidden()
         .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(SharedString::from(BRAND_ICON_PATH))
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain),
+        )
 }
 
-/// Renderiza o logo completo da marca KORO mantendo a proporção original (`1536x473`).
-pub fn brand_logo(height_px: f32) -> Img {
-    img(SharedString::from(BRAND_LOGO_PATH))
+/// Renderiza o logo completo da marca KORO em container rígido para evitar estouro.
+pub fn brand_logo(height_px: f32) -> Div {
+    let width_px = height_px * (1536.0 / 473.0);
+    div()
+        .w(px(width_px))
         .h(px(height_px))
-        .w(px(height_px * (1536.0 / 473.0)))
+        .max_w(px(width_px))
+        .max_h(px(height_px))
+        .rounded(px(8.0))
+        .overflow_hidden()
         .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(SharedString::from(BRAND_LOGO_PATH))
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain),
+        )
 }
 
-/// Renderiza o ícone/logo oficial do SGBD ajustado sem distorção.
-pub fn driver_logo(kind: DriverKind, size_px: f32) -> Img {
-    img(SharedString::from(driver_logo_path(kind)))
-        .size(px(size_px))
-        .object_fit(ObjectFit::Contain)
+/// Renderiza o logo do SGBD redimensionado e estritamente contido sem distorção.
+pub fn driver_logo(kind: DriverKind, size_px: f32) -> Div {
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .max_w(px(size_px))
+        .max_h(px(size_px))
+        .overflow_hidden()
         .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(SharedString::from(driver_logo_path(kind)))
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain),
+        )
 }

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
-    point, prelude::*, px, uniform_list,
+    MouseUpEvent, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    WindowControlArea, div, point, prelude::*, px, uniform_list,
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, DriverKind,
@@ -2958,14 +2958,20 @@ impl RootView {
         }
     }
 
-    fn render_menu_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu_bar(
+        &self,
+        window: &Window,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_maximized = window.is_maximized();
         div()
-            .h(px(28.0))
+            .h(px(34.0))
             .w_full()
             .bg(palette.surface)
             .border_b_1()
             .border_color(palette.border)
-            .px_2()
+            .pl_3()
             .flex()
             .items_center()
             .justify_between()
@@ -2973,7 +2979,22 @@ impl RootView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pr_2()
+                            .child(brand_icon(18.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .child("KORO"),
+                            ),
+                    )
                     .children(MenuKind::ALL.iter().copied().map(|menu| {
                         let is_open = self.open_menu == Some(menu);
                         div()
@@ -3003,18 +3024,113 @@ impl RootView {
                             .child(menu.label())
                     })),
             )
+            // Área central arrastável (Client-Side Decorations)
             .child(
                 div()
+                    .id("titlebar-drag")
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        if ev.click_count >= 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+            // Controles próprios da janela: Minimizar, Maximizar/Restaurar e Fechar
+            .child(
+                div()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .pr_2()
-                    .child(brand_icon(16.0))
+                    .flex_shrink_0()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child("KORO - Database Studio"),
+                            .id("win-btn-min")
+                            .w(px(36.0))
+                            .h_full()
+                            .window_control_area(WindowControlArea::Min)
+                            .cursor_pointer()
+                            .hover(|h| h.bg(palette.surface_elevated))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(|_, window, _| {
+                                window.minimize_window();
+                            })
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .h(px(1.5))
+                                    .bg(palette.text_secondary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("win-btn-max")
+                            .w(px(36.0))
+                            .h_full()
+                            .window_control_area(WindowControlArea::Max)
+                            .cursor_pointer()
+                            .hover(|h| h.bg(palette.surface_elevated))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(|_, window, _| {
+                                window.zoom_window();
+                            })
+                            .child(if is_maximized {
+                                div()
+                                    .relative()
+                                    .w(px(11.0))
+                                    .h(px(11.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right_0()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .border_1()
+                                            .border_color(palette.text_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom_0()
+                                            .left_0()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .bg(palette.surface)
+                                            .border_1()
+                                            .border_color(palette.text_secondary),
+                                    )
+                            } else {
+                                div()
+                                    .w(px(10.0))
+                                    .h(px(10.0))
+                                    .border_1()
+                                    .border_color(palette.text_secondary)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("win-btn-close")
+                            .w(px(40.0))
+                            .h_full()
+                            .window_control_area(WindowControlArea::Close)
+                            .cursor_pointer()
+                            .hover(|h| h.bg(palette.error))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.persist_session();
+                                cx.quit();
+                            }))
+                            .child(icon(IconName::Close, 14.0, palette.text_secondary)),
                     ),
             )
     }
@@ -5388,7 +5504,7 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(brand_logo(48.0))
+                    .child(brand_logo(56.0))
                     .child(
                         div()
                             .flex()
@@ -7811,7 +7927,7 @@ impl RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = ThemePalette::from_mode(self.state.settings.theme);
         let sidebar_visible = self.state.settings.layout.sidebar_visible;
         let bottom_visible = self.state.settings.layout.bottom_panel_visible;
@@ -7895,7 +8011,7 @@ impl Render for RootView {
                     this.finish_resize(cx);
                 }),
             )
-            .child(self.render_menu_bar(&palette, cx))
+            .child(self.render_menu_bar(window, &palette, cx))
             .child(self.render_toolbar(&palette, cx))
             .child(
                 div()
