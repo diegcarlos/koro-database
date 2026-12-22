@@ -116,3 +116,121 @@ pub fn apply_completion(content: &mut String, line: &mut usize, col: &mut usize,
     *col = col.saturating_sub(prefix_chars);
     insert_text_at(content, line, col, label);
 }
+
+/// Ordena `(anchor, cursor)` para que o primeiro par seja sempre anterior ao segundo.
+pub fn ordered_selection(
+    anchor: (usize, usize),
+    cursor: (usize, usize),
+) -> ((usize, usize), (usize, usize)) {
+    if anchor <= cursor {
+        (anchor, cursor)
+    } else {
+        (cursor, anchor)
+    }
+}
+
+/// Retorna o texto contido entre `anchor` e `cursor`.
+pub fn selected_text(content: &str, anchor: (usize, usize), cursor: (usize, usize)) -> String {
+    let (start, end) = ordered_selection(anchor, cursor);
+    let s_off = line_col_to_byte_offset(content, start.0, start.1);
+    let e_off = line_col_to_byte_offset(content, end.0, end.1);
+    if e_off <= s_off {
+        String::new()
+    } else {
+        content[s_off..e_off].to_string()
+    }
+}
+
+/// Remove o intervalo selecionado entre `anchor` e `(cursor_line, cursor_col)` e reposiciona o cursor.
+pub fn delete_selection(
+    content: &mut String,
+    anchor: (usize, usize),
+    cursor_line: &mut usize,
+    cursor_col: &mut usize,
+) {
+    let (start, end) = ordered_selection(anchor, (*cursor_line, *cursor_col));
+    let s_off = line_col_to_byte_offset(content, start.0, start.1);
+    let e_off = line_col_to_byte_offset(content, end.0, end.1);
+    if e_off > s_off {
+        content.drain(s_off..e_off);
+    }
+    *cursor_line = start.0;
+    *cursor_col = start.1;
+    clamp_cursor(content, cursor_line, cursor_col);
+}
+
+/// Retorna a posição `(linha, coluna)` do último caractere do conteúdo.
+pub fn end_position(content: &str) -> (usize, usize) {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let last_line = lines.len().saturating_sub(1);
+    let last_col = lines.get(last_line).map(|l| l.chars().count()).unwrap_or(0);
+    (last_line, last_col)
+}
+
+/// Remove a palavra imediatamente anterior ao cursor (`Ctrl+Backspace`).
+pub fn backspace_word_at(content: &mut String, line: &mut usize, col: &mut usize) {
+    let offset = line_col_to_byte_offset(content, *line, *col);
+    if offset == 0 {
+        return;
+    }
+    let before = &content[..offset];
+    let mut trim_end = offset;
+    for ch in before.chars().rev() {
+        if ch.is_whitespace() {
+            trim_end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut start = trim_end;
+    for ch in content[..trim_end].chars().rev() {
+        if ch.is_alphanumeric() || ch == '_' {
+            start -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if start == offset {
+        backspace_at(content, line, col);
+        return;
+    }
+    let removed = content[start..offset].to_string();
+    content.drain(start..offset);
+    for ch in removed.chars().rev() {
+        if ch == '\n' {
+            if *line > 0 {
+                *line -= 1;
+            }
+            *col = content
+                .split('\n')
+                .nth(*line)
+                .map(|l| l.chars().count())
+                .unwrap_or(0);
+        } else {
+            *col = col.saturating_sub(1);
+        }
+    }
+    clamp_cursor(content, line, col);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_and_word_backspace_work() {
+        let mut text = "SELECT * FROM users".to_string();
+        assert_eq!(selected_text(&text, (0, 0), (0, 6)), "SELECT");
+        assert_eq!(selected_text(&text, (0, 6), (0, 0)), "SELECT");
+
+        let mut line = 0;
+        let mut col = 19;
+        backspace_word_at(&mut text, &mut line, &mut col);
+        assert_eq!(text, "SELECT * FROM ");
+        assert_eq!((line, col), (0, 14));
+
+        delete_selection(&mut text, (0, 0), &mut line, &mut col);
+        assert_eq!(text, "");
+        assert_eq!((line, col), (0, 0));
+    }
+}

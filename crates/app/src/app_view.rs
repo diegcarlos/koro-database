@@ -42,8 +42,9 @@ use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
 use crate::preferences_ui::{PreferencesCategory, PreferencesField, PreferencesUiState};
 use crate::sql_editor::{
-    apply_completion, backspace_at, clamp_cursor, collect_catalog_hints, delete_at,
-    insert_newline_with_indent, insert_text_at,
+    apply_completion, backspace_at, backspace_word_at, clamp_cursor, collect_catalog_hints,
+    delete_at, delete_selection, end_position, insert_newline_with_indent, insert_text_at,
+    ordered_selection, selected_text,
 };
 use crate::structure_editor::{
     DestructiveConfirmState, StructureFormField, StructureFormState, StructureSubTab,
@@ -188,6 +189,8 @@ pub struct RootView {
     connection_dialog: Option<ConnectionDialogState>,
     filter_focused: bool,
     editor_focused: bool,
+    editor_selection_anchor: Option<(usize, usize)>,
+    input_select_all: bool,
     grid_filter_focused: bool,
     grid_scroll_handle: UniformListScrollHandle,
     grid_x_scroll_handle: ScrollHandle,
@@ -243,6 +246,8 @@ impl RootView {
             connection_dialog: None,
             filter_focused: false,
             editor_focused: false,
+            editor_selection_anchor: None,
+            input_select_all: false,
             grid_filter_focused: false,
             grid_scroll_handle: UniformListScrollHandle::new(),
             grid_x_scroll_handle: ScrollHandle::new(),
@@ -1421,62 +1426,77 @@ impl RootView {
         };
         if key == "escape" {
             self.structure_form.focused_field = None;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
-        if key == "backspace" {
-            match field {
-                StructureFormField::TableName => {
-                    if let Some(WorkspaceTab::TableStructure { draft, .. }) =
-                        self.state.tabs.get_mut(self.state.active_tab)
-                    {
-                        draft.table.pop();
-                    }
-                }
-                StructureFormField::NewColName => {
-                    self.structure_form.new_col_name.pop();
-                }
-                StructureFormField::NewColType => {
-                    self.structure_form.new_col_type.pop();
-                }
-                StructureFormField::NewColDefault => {
-                    self.structure_form.new_col_default.pop();
-                }
-                StructureFormField::NewIdxName => {
-                    self.structure_form.new_idx_name.pop();
-                }
-                StructureFormField::NewIdxColumns => {
-                    self.structure_form.new_idx_columns.pop();
+        let mut sel_all = self.input_select_all;
+        let changed = match field {
+            StructureFormField::TableName => {
+                if let Some(WorkspaceTab::TableStructure { draft, .. }) =
+                    self.state.tabs.get_mut(self.state.active_tab)
+                {
+                    Self::apply_single_line_input_key(
+                        &mut draft.table,
+                        &mut sel_all,
+                        key,
+                        mods,
+                        key_char,
+                        false,
+                        cx,
+                    )
+                } else {
+                    false
                 }
             }
-            cx.notify();
-            return;
-        }
-        if !mods.control
-            && !mods.alt
-            && !mods.platform
-            && let Some(ch) = key_char
-            && !ch.is_empty()
-            && !ch.chars().any(|c| c.is_control())
-        {
-            match field {
-                StructureFormField::TableName => {
-                    if let Some(WorkspaceTab::TableStructure { draft, .. }) =
-                        self.state.tabs.get_mut(self.state.active_tab)
-                    {
-                        draft.table.push_str(ch);
-                    }
-                }
-                StructureFormField::NewColName => self.structure_form.new_col_name.push_str(ch),
-                StructureFormField::NewColType => self.structure_form.new_col_type.push_str(ch),
-                StructureFormField::NewColDefault => {
-                    self.structure_form.new_col_default.push_str(ch)
-                }
-                StructureFormField::NewIdxName => self.structure_form.new_idx_name.push_str(ch),
-                StructureFormField::NewIdxColumns => {
-                    self.structure_form.new_idx_columns.push_str(ch)
-                }
-            }
+            StructureFormField::NewColName => Self::apply_single_line_input_key(
+                &mut self.structure_form.new_col_name,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            ),
+            StructureFormField::NewColType => Self::apply_single_line_input_key(
+                &mut self.structure_form.new_col_type,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            ),
+            StructureFormField::NewColDefault => Self::apply_single_line_input_key(
+                &mut self.structure_form.new_col_default,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            ),
+            StructureFormField::NewIdxName => Self::apply_single_line_input_key(
+                &mut self.structure_form.new_idx_name,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            ),
+            StructureFormField::NewIdxColumns => Self::apply_single_line_input_key(
+                &mut self.structure_form.new_idx_columns,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            ),
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -1751,6 +1771,105 @@ impl RootView {
             .set_offset(point(px(-clamped), px(0.0)));
     }
 
+    /// Aplica edição padrão de linha única (`Ctrl+A/C/X/V/Backspace`, substituição de seleção).
+    fn apply_single_line_input_key(
+        target: &mut String,
+        select_all: &mut bool,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        digits_only: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ctrl_or_cmd = mods.control || mods.platform;
+        if ctrl_or_cmd && !mods.alt {
+            match key {
+                "a" => {
+                    *select_all = !target.is_empty();
+                    return true;
+                }
+                "c" => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(target.clone()));
+                    return false;
+                }
+                "x" => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(target.clone()));
+                    target.clear();
+                    *select_all = false;
+                    return true;
+                }
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(raw) = item.text()
+                    {
+                        let clean: String = raw
+                            .replace("\r\n", " ")
+                            .replace(['\n', '\r'], " ");
+                        let filtered: String = if digits_only {
+                            clean.chars().filter(|c| c.is_ascii_digit()).collect()
+                        } else {
+                            clean
+                        };
+                        if !filtered.is_empty() {
+                            if *select_all {
+                                target.clear();
+                                *select_all = false;
+                            }
+                            target.push_str(&filtered);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                "backspace" => {
+                    target.clear();
+                    *select_all = false;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+
+        if key == "backspace" || key == "delete" {
+            if *select_all {
+                target.clear();
+                *select_all = false;
+            } else {
+                target.pop();
+            }
+            return true;
+        }
+
+        if !mods.control
+            && !mods.alt
+            && !mods.platform
+            && let Some(ch) = key_char
+            && !ch.is_empty()
+            && !ch.chars().any(|c| c.is_control())
+        {
+            if digits_only && !ch.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            if *select_all {
+                target.clear();
+                *select_all = false;
+            }
+            target.push_str(ch);
+            return true;
+        }
+
+        if key == "space" && !digits_only && !mods.control && !mods.alt && !mods.platform {
+            if *select_all {
+                target.clear();
+                *select_all = false;
+            }
+            target.push(' ');
+            return true;
+        }
+
+        false
+    }
+
     fn handle_dialog_key(
         &mut self,
         key: &str,
@@ -1760,10 +1879,12 @@ impl RootView {
     ) {
         if key == "escape" {
             self.connection_dialog = None;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
         if key == "tab" {
+            self.input_select_all = false;
             if let Some(dialog) = self.connection_dialog.as_mut() {
                 dialog.active_field = if mods.shift {
                     dialog.active_field.prev()
@@ -1775,35 +1896,34 @@ impl RootView {
             return;
         }
         if key == "enter" {
+            self.input_select_all = false;
             self.submit_connection_dialog(cx);
             return;
         }
-        if key == "backspace" {
-            if let Some(dialog) = self.connection_dialog.as_mut() {
-                dialog.active_value_mut().pop();
+        let mut sel_all = self.input_select_all;
+        let changed = if let Some(dialog) = self.connection_dialog.as_mut() {
+            let digits_only = matches!(
+                dialog.active_field,
+                ConnectionField::Port | ConnectionField::Timeout
+            );
+            let ok = Self::apply_single_line_input_key(
+                dialog.active_value_mut(),
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                digits_only,
+                cx,
+            );
+            if ok {
                 dialog.error_message = None;
             }
-            cx.notify();
-            return;
-        }
-        if !mods.control
-            && !mods.alt
-            && !mods.platform
-            && let Some(ch) = key_char
-            && !ch.is_empty()
-            && !ch.chars().any(|c| c.is_control())
-        {
-            if let Some(dialog) = self.connection_dialog.as_mut() {
-                if matches!(
-                    dialog.active_field,
-                    ConnectionField::Port | ConnectionField::Timeout
-                ) && !ch.chars().all(|c| c.is_ascii_digit())
-                {
-                    return;
-                }
-                dialog.active_value_mut().push_str(ch);
-                dialog.error_message = None;
-            }
+            ok
+        } else {
+            false
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -1817,25 +1937,23 @@ impl RootView {
     ) {
         if key == "escape" {
             self.filter_focused = false;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
-        if key == "backspace" {
-            let mut current = self.state.navigator_filter.clone();
-            current.pop();
-            self.state.set_navigator_filter(current);
-            cx.notify();
-            return;
-        }
-        if !mods.control
-            && !mods.alt
-            && !mods.platform
-            && let Some(ch) = key_char
-            && !ch.is_empty()
-            && !ch.chars().any(|c| c.is_control())
-        {
-            let mut current = self.state.navigator_filter.clone();
-            current.push_str(ch);
+        let mut current = self.state.navigator_filter.clone();
+        let mut sel_all = self.input_select_all;
+        let changed = Self::apply_single_line_input_key(
+            &mut current,
+            &mut sel_all,
+            key,
+            mods,
+            key_char,
+            false,
+            cx,
+        );
+        self.input_select_all = sel_all;
+        if changed {
             self.state.set_navigator_filter(current);
             cx.notify();
         }
@@ -1851,6 +1969,7 @@ impl RootView {
         let tab_idx = self.state.active_tab;
         if key == "escape" {
             self.grid_filter_focused = false;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
@@ -1859,30 +1978,28 @@ impl RootView {
                 *page = 0;
             }
             self.grid_filter_focused = false;
+            self.input_select_all = false;
             self.load_table_page_for_tab(tab_idx, cx);
             return;
         }
-        if key == "backspace" {
-            if let Some(WorkspaceTab::TableData { filter_where, .. }) =
-                self.state.tabs.get_mut(tab_idx)
-            {
-                filter_where.pop();
-            }
-            cx.notify();
-            return;
-        }
-        if !mods.control
-            && !mods.alt
-            && !mods.platform
-            && let Some(ch) = key_char
-            && !ch.is_empty()
-            && !ch.chars().any(|c| c.is_control())
+        let mut sel_all = self.input_select_all;
+        let changed = if let Some(WorkspaceTab::TableData { filter_where, .. }) =
+            self.state.tabs.get_mut(tab_idx)
         {
-            if let Some(WorkspaceTab::TableData { filter_where, .. }) =
-                self.state.tabs.get_mut(tab_idx)
-            {
-                filter_where.push_str(ch);
-            }
+            Self::apply_single_line_input_key(
+                filter_where,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            )
+        } else {
+            false
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -1896,32 +2013,35 @@ impl RootView {
     ) {
         if key == "escape" {
             self.cell_edit = None;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
         if key == "enter" {
+            self.input_select_all = false;
             self.apply_cell_edit(cx);
             return;
         }
-        if key == "backspace" {
-            if let Some(edit) = self.cell_edit.as_mut() {
+        let mut sel_all = self.input_select_all;
+        let changed = if let Some(edit) = self.cell_edit.as_mut() {
+            let ok = Self::apply_single_line_input_key(
+                &mut edit.buffer,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            );
+            if ok {
                 edit.set_null = false;
-                edit.buffer.pop();
             }
-            cx.notify();
-            return;
-        }
-        if !mods.control
-            && !mods.alt
-            && !mods.platform
-            && let Some(ch) = key_char
-            && !ch.is_empty()
-            && !ch.chars().any(|c| c.is_control())
-        {
-            if let Some(edit) = self.cell_edit.as_mut() {
-                edit.set_null = false;
-                edit.buffer.push_str(ch);
-            }
+            ok
+        } else {
+            false
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -1964,10 +2084,123 @@ impl RootView {
             }
         }
 
-        if mods.control || mods.alt || mods.platform {
+        let ctrl_or_cmd = mods.control || mods.platform;
+        if ctrl_or_cmd && !mods.alt {
+            match key {
+                "a" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        self.editor_selection_anchor = Some((0, 0));
+                        let (end_l, end_c) = end_position(content);
+                        *cursor_line = end_l;
+                        *cursor_col = end_c;
+                        cx.notify();
+                    }
+                    return;
+                }
+                "c" => {
+                    let to_copy = match self.state.tabs.get(self.state.active_tab) {
+                        Some(WorkspaceTab::SqlEditor {
+                            content,
+                            cursor_line,
+                            cursor_col,
+                            ..
+                        }) => {
+                            if let Some(anchor) = self.editor_selection_anchor
+                                && anchor != (*cursor_line, *cursor_col)
+                            {
+                                selected_text(content, anchor, (*cursor_line, *cursor_col))
+                            } else {
+                                content
+                                    .split('\n')
+                                    .nth(*cursor_line)
+                                    .unwrap_or("")
+                                    .to_string()
+                            }
+                        }
+                        _ => return,
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(to_copy));
+                    return;
+                }
+                "x" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                        && let Some(anchor) = self.editor_selection_anchor.take()
+                        && anchor != (*cursor_line, *cursor_col)
+                    {
+                        let txt = selected_text(content, anchor, (*cursor_line, *cursor_col));
+                        cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                        delete_selection(content, anchor, cursor_line, cursor_col);
+                        *dirty = true;
+                        cx.notify();
+                    }
+                    return;
+                }
+                "v" => {
+                    let Some(paste_raw) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                        return;
+                    };
+                    let paste = paste_raw.replace("\r\n", "\n").replace('\r', "\n");
+                    if let Some(WorkspaceTab::SqlEditor {
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        if let Some(anchor) = self.editor_selection_anchor.take()
+                            && anchor != (*cursor_line, *cursor_col)
+                        {
+                            delete_selection(content, anchor, cursor_line, cursor_col);
+                        }
+                        insert_text_at(content, cursor_line, cursor_col, &paste);
+                        *dirty = true;
+                        cx.notify();
+                    }
+                    return;
+                }
+                "backspace" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        if let Some(anchor) = self.editor_selection_anchor.take()
+                            && anchor != (*cursor_line, *cursor_col)
+                        {
+                            delete_selection(content, anchor, cursor_line, cursor_col);
+                        } else {
+                            backspace_word_at(content, cursor_line, cursor_col);
+                        }
+                        *dirty = true;
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+
+        if mods.alt {
             return;
         }
 
+        let mut anchor = self.editor_selection_anchor;
         let Some(WorkspaceTab::SqlEditor {
             content,
             cursor_line,
@@ -1979,75 +2212,105 @@ impl RootView {
             return;
         };
 
+        let clear_sel_if_present =
+            |anc: &mut Option<(usize, usize)>, txt: &mut String, cl: &mut usize, cc: &mut usize| -> bool {
+                if let Some(a) = anc.take()
+                    && a != (*cl, *cc)
+                {
+                    delete_selection(txt, a, cl, cc);
+                    return true;
+                }
+                false
+            };
+
         match key {
             "enter" => {
+                clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                 insert_newline_with_indent(content, cursor_line, cursor_col);
                 *dirty = true;
             }
             "backspace" => {
-                backspace_at(content, cursor_line, cursor_col);
+                if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
+                    backspace_at(content, cursor_line, cursor_col);
+                }
                 *dirty = true;
             }
             "delete" => {
-                delete_at(content, *cursor_line, *cursor_col);
+                if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
+                    delete_at(content, *cursor_line, *cursor_col);
+                }
                 *dirty = true;
             }
             "tab" => {
+                clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                 insert_text_at(content, cursor_line, cursor_col, "    ");
                 *dirty = true;
             }
-            "left" => {
-                if *cursor_col > 0 {
-                    *cursor_col -= 1;
-                } else if *cursor_line > 0 {
-                    *cursor_line -= 1;
-                    *cursor_col = content
-                        .split('\n')
-                        .nth(*cursor_line)
-                        .map(|l| l.chars().count())
-                        .unwrap_or(0);
+            "left" | "right" | "up" | "down" | "home" | "end" => {
+                if mods.shift {
+                    if anchor.is_none() {
+                        anchor = Some((*cursor_line, *cursor_col));
+                    }
+                } else {
+                    anchor = None;
                 }
-            }
-            "right" => {
-                let line_len = content
-                    .split('\n')
-                    .nth(*cursor_line)
-                    .map(|l| l.chars().count())
-                    .unwrap_or(0);
-                let total_lines = content.split('\n').count();
-                if *cursor_col < line_len {
-                    *cursor_col += 1;
-                } else if *cursor_line + 1 < total_lines {
-                    *cursor_line += 1;
-                    *cursor_col = 0;
+                match key {
+                    "left" => {
+                        if *cursor_col > 0 {
+                            *cursor_col -= 1;
+                        } else if *cursor_line > 0 {
+                            *cursor_line -= 1;
+                            *cursor_col = content
+                                .split('\n')
+                                .nth(*cursor_line)
+                                .map(|l| l.chars().count())
+                                .unwrap_or(0);
+                        }
+                    }
+                    "right" => {
+                        let line_len = content
+                            .split('\n')
+                            .nth(*cursor_line)
+                            .map(|l| l.chars().count())
+                            .unwrap_or(0);
+                        let total_lines = content.split('\n').count();
+                        if *cursor_col < line_len {
+                            *cursor_col += 1;
+                        } else if *cursor_line + 1 < total_lines {
+                            *cursor_line += 1;
+                            *cursor_col = 0;
+                        }
+                    }
+                    "up" => {
+                        if *cursor_line > 0 {
+                            *cursor_line -= 1;
+                            clamp_cursor(content, cursor_line, cursor_col);
+                        }
+                    }
+                    "down" => {
+                        let total_lines = content.split('\n').count();
+                        if *cursor_line + 1 < total_lines {
+                            *cursor_line += 1;
+                            clamp_cursor(content, cursor_line, cursor_col);
+                        }
+                    }
+                    "home" => *cursor_col = 0,
+                    "end" => {
+                        *cursor_col = content
+                            .split('\n')
+                            .nth(*cursor_line)
+                            .map(|l| l.chars().count())
+                            .unwrap_or(0);
+                    }
+                    _ => {}
                 }
-            }
-            "up" => {
-                if *cursor_line > 0 {
-                    *cursor_line -= 1;
-                    clamp_cursor(content, cursor_line, cursor_col);
-                }
-            }
-            "down" => {
-                let total_lines = content.split('\n').count();
-                if *cursor_line + 1 < total_lines {
-                    *cursor_line += 1;
-                    clamp_cursor(content, cursor_line, cursor_col);
-                }
-            }
-            "home" => *cursor_col = 0,
-            "end" => {
-                *cursor_col = content
-                    .split('\n')
-                    .nth(*cursor_line)
-                    .map(|l| l.chars().count())
-                    .unwrap_or(0);
             }
             _ => {
                 if let Some(ch) = key_char
                     && !ch.is_empty()
                     && !ch.chars().any(|c| c.is_control())
                 {
+                    clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                     insert_text_at(content, cursor_line, cursor_col, ch);
                     *dirty = true;
                 } else {
@@ -2055,6 +2318,7 @@ impl RootView {
                 }
             }
         }
+        self.editor_selection_anchor = anchor;
         cx.notify();
     }
 
@@ -5296,6 +5560,12 @@ impl RootView {
                     })
                     .children(lines.into_iter().enumerate().map(|(line_idx, line_text)| {
                         let is_current_line = line_idx == cursor_line;
+                        let sel_range = self
+                            .editor_selection_anchor
+                            .filter(|a| *a != (cursor_line, cursor_col))
+                            .map(|a| ordered_selection(a, (cursor_line, cursor_col)));
+                        let line_is_selected = sel_range
+                            .is_some_and(|(start, end)| line_idx >= start.0 && line_idx <= end.0);
                         let tokens = tokenize_line(&line_text, SqlDialect::PostgreSql);
                         let line_with_cursor = if is_current_line && self.editor_focused {
                             let chars: Vec<char> = line_text.chars().collect();
@@ -5314,14 +5584,16 @@ impl RootView {
                             .gap_3()
                             .px_1()
                             .rounded(px(3.0))
-                            .when(is_current_line && self.editor_focused, |s| {
+                            .when(line_is_selected, |s| s.bg(palette.primary_tint(0.30)))
+                            .when(!line_is_selected && is_current_line && self.editor_focused, |s| {
                                 s.bg(palette.surface)
                             })
                             .cursor_text()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.editor_focused = true;
                                 this.filter_focused = false;
+                                this.input_select_all = false;
                                 if let Some(WorkspaceTab::SqlEditor {
                                     content,
                                     cursor_line,
@@ -5329,6 +5601,14 @@ impl RootView {
                                     ..
                                 }) = this.state.tabs.get_mut(this.state.active_tab)
                                 {
+                                    if ev.modifiers().shift {
+                                        if this.editor_selection_anchor.is_none() {
+                                            this.editor_selection_anchor =
+                                                Some((*cursor_line, *cursor_col));
+                                        }
+                                    } else {
+                                        this.editor_selection_anchor = None;
+                                    }
                                     *cursor_line = line_idx;
                                     *cursor_col = content
                                         .split('\n')
@@ -8634,23 +8914,31 @@ impl RootView {
     ) {
         if key == "escape" {
             self.transfer_form.active_field = None;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
         if key == "enter" {
+            self.input_select_all = false;
             self.execute_data_transfer(cx);
             return;
         }
-        if let Some(target) = self.transfer_form.active_text_mut() {
-            if key == "backspace" {
-                target.pop();
-            } else if !mods.control && !mods.alt && !mods.platform {
-                if let Some(ch) = key_char {
-                    target.push_str(ch);
-                } else if key == "space" {
-                    target.push(' ');
-                }
-            }
+        let mut sel_all = self.input_select_all;
+        let changed = if let Some(target) = self.transfer_form.active_text_mut() {
+            Self::apply_single_line_input_key(
+                target,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            )
+        } else {
+            false
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -8664,19 +8952,26 @@ impl RootView {
     ) {
         if key == "escape" {
             self.user_form.active_field = None;
+            self.input_select_all = false;
             cx.notify();
             return;
         }
-        if let Some(target) = self.user_form.active_text_mut() {
-            if key == "backspace" {
-                target.pop();
-            } else if !mods.control && !mods.alt && !mods.platform {
-                if let Some(ch) = key_char {
-                    target.push_str(ch);
-                } else if key == "space" {
-                    target.push(' ');
-                }
-            }
+        let mut sel_all = self.input_select_all;
+        let changed = if let Some(target) = self.user_form.active_text_mut() {
+            Self::apply_single_line_input_key(
+                target,
+                &mut sel_all,
+                key,
+                mods,
+                key_char,
+                false,
+                cx,
+            )
+        } else {
+            false
+        };
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
@@ -10461,24 +10756,27 @@ impl RootView {
         if key == "escape" {
             self.prefs_ui.editing_field = None;
             self.prefs_ui.edit_buffer.clear();
+            self.input_select_all = false;
             cx.notify();
             return;
         }
         if key == "enter" {
+            self.input_select_all = false;
             self.apply_preferences_edit(cx);
             return;
         }
-        if key == "backspace" {
-            self.prefs_ui.edit_buffer.pop();
-            cx.notify();
-            return;
-        }
-        if !mods.control && !mods.alt && !mods.platform {
-            if let Some(ch) = key_char {
-                self.prefs_ui.edit_buffer.push_str(ch);
-            } else if key == "space" {
-                self.prefs_ui.edit_buffer.push(' ');
-            }
+        let mut sel_all = self.input_select_all;
+        let changed = Self::apply_single_line_input_key(
+            &mut self.prefs_ui.edit_buffer,
+            &mut sel_all,
+            key,
+            mods,
+            key_char,
+            false,
+            cx,
+        );
+        self.input_select_all = sel_all;
+        if changed {
             cx.notify();
         }
     }
