@@ -300,13 +300,17 @@ pub async fn list_table_children(
 ) -> Result<Vec<MetadataNode>, CoreError> {
     let mut nodes = Vec::new();
 
-    // Colunas
+    // Colunas via pg_catalog (muito mais rápido que information_schema em bancos grandes)
     let col_rows = client
         .query(
-            "SELECT column_name, udt_name, is_nullable \
-             FROM information_schema.columns \
-             WHERE table_schema = $1 AND table_name = $2 \
-             ORDER BY ordinal_position",
+            "SELECT a.attname, t.typname, a.attnotnull \
+             FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+               AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
             &[&schema, &table],
         )
         .await
@@ -315,8 +319,8 @@ pub async fn list_table_children(
     for row in col_rows {
         let name: String = row.get(0);
         let data_type: String = row.get(1);
-        let is_nullable: String = row.get(2);
-        let detail = if is_nullable == "NO" {
+        let not_null: bool = row.get(2);
+        let detail = if not_null {
             format!("{data_type} NOT NULL")
         } else {
             data_type
@@ -449,6 +453,30 @@ pub async fn fetch_primary_key_columns(
         .map_err(map_pg_error)?;
 
     Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
+/// Retorna `(coluna, tipo)` diretamente de `pg_catalog` para evitar `client.prepare(sql)`.
+pub async fn fetch_table_column_types(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let rows = client
+        .query(
+            "SELECT a.attname, t.typname \
+             FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+               AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(map_pg_error)?;
+
+    Ok(rows.into_iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
 /// Carrega a estrutura completa de uma tabela (colunas, PK, FKs, índices e constraints).

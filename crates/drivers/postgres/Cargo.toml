@@ -8,6 +8,7 @@ description = "Driver PostgreSQL de referência para o RustDBeaver"
 [dependencies]
 rust_dbeaver_core.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true

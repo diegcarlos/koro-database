@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use rust_dbeaver_core::{
     CellValue, ColumnInfo, ConnectionProfile, ConnectionTestResult, CoreError,
     DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, ErdDiagram, ExecutionPlan,
@@ -60,33 +61,40 @@ impl PostgresSession {
         client: &Client,
         sql: &str,
         max_rows: usize,
+        known_col_types: Option<&[(String, String)]>,
     ) -> Result<QueryResultSet, CoreError> {
         let started = Instant::now();
-        let col_types: Vec<(String, String)> = match client.prepare(sql).await {
-            Ok(stmt) => stmt
-                .columns()
-                .iter()
-                .map(|c| (c.name().to_string(), c.type_().name().to_string()))
-                .collect(),
-            Err(_) => Vec::new(),
+        let prepared_types: Vec<(String, String)> = match known_col_types {
+            Some(types) => types.to_vec(),
+            None => match client.prepare(sql).await {
+                Ok(stmt) => stmt
+                    .columns()
+                    .iter()
+                    .map(|c| (c.name().to_string(), c.type_().name().to_string()))
+                    .collect(),
+                Err(_) => Vec::new(),
+            },
         };
 
-        let messages = client.simple_query(sql).await.map_err(map_pg_error)?;
+        let stream = client.simple_query_raw(sql).await.map_err(map_pg_error)?;
+        let mut stream = std::pin::pin!(stream);
 
         let mut columns: Vec<ColumnInfo> = Vec::new();
         let mut rows: Vec<Vec<CellValue>> = Vec::new();
         let mut rows_affected: Option<u64> = None;
         let mut truncated = false;
 
-        for msg in messages {
+        while let Some(msg) = stream.try_next().await.map_err(map_pg_error)? {
             match msg {
                 SimpleQueryMessage::Row(row) => {
                     if columns.is_empty() {
                         columns = (0..row.len())
                             .map(|idx| {
                                 let col_name = row.columns()[idx].name().to_string();
-                                let type_name = col_types
-                                    .get(idx)
+                                let type_name = prepared_types
+                                    .iter()
+                                    .find(|(n, _)| n == &col_name)
+                                    .or_else(|| prepared_types.get(idx))
                                     .map(|(_, t)| t.clone())
                                     .unwrap_or_else(|| "text".to_string());
                                 ColumnInfo {
@@ -98,7 +106,7 @@ impl PostgresSession {
                     }
                     if rows.len() >= max_rows {
                         truncated = true;
-                        continue;
+                        break;
                     }
                     let values = (0..row.len())
                         .map(|idx| match row.get(idx) {
@@ -188,7 +196,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn execute_query(&self, sql: &str, max_rows: usize) -> Result<QueryResultSet, CoreError> {
-        Self::run_simple_query_on_client(&self.primary_client, sql, max_rows).await
+        Self::run_simple_query_on_client(&self.primary_client, sql, max_rows, None).await
     }
 
     async fn cancel_running(&self) -> Result<(), CoreError> {
@@ -204,8 +212,10 @@ impl DatabaseSession for PostgresSession {
         request: &TablePageRequest,
     ) -> Result<TablePageResult, CoreError> {
         let client = self.client_for_database(&request.database).await?;
-        let pk_columns =
-            metadata::fetch_primary_key_columns(&client, &request.schema, &request.table).await?;
+        let (pk_columns, col_types) = tokio::try_join!(
+            metadata::fetch_primary_key_columns(&client, &request.schema, &request.table),
+            metadata::fetch_table_column_types(&client, &request.schema, &request.table),
+        )?;
 
         let page_size = request.page_size.max(1);
         let offset = request.page.saturating_mul(page_size);
@@ -228,7 +238,9 @@ impl DatabaseSession for PostgresSession {
         }
         sql.push_str(&format!(" LIMIT {} OFFSET {}", page_size + 1, offset));
 
-        let mut result = Self::run_simple_query_on_client(&client, &sql, page_size + 1).await?;
+        let mut result =
+            Self::run_simple_query_on_client(&client, &sql, page_size + 1, Some(&col_types))
+                .await?;
         let has_more = result.rows.len() > page_size;
         if has_more {
             result.rows.truncate(page_size);

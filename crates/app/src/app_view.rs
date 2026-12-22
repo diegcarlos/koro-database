@@ -1064,6 +1064,7 @@ impl RootView {
                     Ok(Ok(page_res)) => {
                         let count = page_res.result.rows.len();
                         let elapsed = page_res.result.elapsed_ms;
+                        let sql_used = page_res.result.statement.clone();
                         if let Some(WorkspaceTab::TableData {
                             primary_key_columns,
                             result,
@@ -1080,7 +1081,9 @@ impl RootView {
                         this.state.push_log(
                             LogLevel::Info,
                             "data_grid",
-                            format!("Página carregada: {count} linha(s) em {elapsed} ms."),
+                            format!(
+                                "Página carregada: {count} linha(s) em {elapsed} ms | SQL: {sql_used}"
+                            ),
                         );
                     }
                     Ok(Err(err)) => {
@@ -4611,6 +4614,24 @@ impl RootView {
         }
     }
 
+    fn truncate_grid_cell(text: &str, max_chars: usize) -> String {
+        let mut out = String::with_capacity(text.len().min(max_chars + 4));
+        let mut count = 0usize;
+        for ch in text.chars() {
+            if count >= max_chars {
+                out.push('…');
+                return out;
+            }
+            if ch == '\n' || ch == '\r' {
+                out.push(' ');
+            } else {
+                out.push(ch);
+            }
+            count += 1;
+        }
+        out
+    }
+
     fn render_table_data_tab(
         &self,
         palette: &ThemePalette,
@@ -4643,7 +4664,6 @@ impl RootView {
         let dg_database = dg_database.clone();
         let dg_schema = dg_schema.clone();
         let dg_table = dg_table.clone();
-        let dg_source_result = result.clone();
 
         let page = *page;
         let page_size = *page_size;
@@ -4796,7 +4816,7 @@ impl RootView {
                                                 cx.notify();
                                             });
                                         })
-                                        .child(cell.display_text())
+                                        .child(Self::truncate_grid_cell(&cell.display_text(), 120))
                                 }))
                         })
                         .collect()
@@ -5049,7 +5069,6 @@ impl RootView {
                                 let db = dg_database.clone();
                                 let sc = dg_schema.clone();
                                 let tbl = dg_table.clone();
-                                let res = dg_source_result.clone();
                                 div()
                                     .id("dg-export")
                                     .px_2()
@@ -5061,12 +5080,18 @@ impl RootView {
                                     .text_xs()
                                     .text_color(palette.primary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = match this.state.tabs.get(tab_idx) {
+                                            Some(WorkspaceTab::TableData { result, .. }) => {
+                                                result.clone()
+                                            }
+                                            _ => None,
+                                        };
                                         this.open_data_transfer(
                                             Some(dg_conn_id),
                                             db.clone(),
                                             sc.clone(),
                                             tbl.clone(),
-                                            res.clone(),
+                                            res,
                                             TransferMode::Export,
                                             cx,
                                         );
@@ -6703,8 +6728,10 @@ impl RootView {
                                                                                     },
                                                                                 )
                                                                                 .child(
-                                                                                    cell
-                                                                                        .display_text(),
+                                                                                    Self::truncate_grid_cell(
+                                                                                        &cell.display_text(),
+                                                                                        120,
+                                                                                    ),
                                                                                 )
                                                                         },
                                                                     ))
