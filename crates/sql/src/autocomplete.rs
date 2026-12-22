@@ -84,6 +84,20 @@ pub fn should_auto_trigger(sql: &str, byte_offset: usize) -> bool {
     if before.ends_with('.') {
         return true;
     }
+    // Ao abrir aspas de identificador (`FROM "` ou `"schema"."`), lista objetos imediatamente.
+    if before.ends_with('"') {
+        let without_quote = before[..before.len() - 1].trim_end();
+        if without_quote.ends_with('.') {
+            return true;
+        }
+        if let Some(word) = previous_word(without_quote) {
+            return matches!(
+                word.as_str(),
+                "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" | "TRUNCATE" | "SELECT" | "WHERE"
+                    | "AND" | "OR" | "ON" | "SET" | "HAVING" | "BY"
+            );
+        }
+    }
     !extract_prefix(before).is_empty()
 }
 
@@ -240,16 +254,23 @@ pub fn suggest_completions_for_dialect(
         SqlContext::Table => {
             push_tables(&mut candidates);
             push_schemas(&mut candidates);
-            for kw in ["JOIN", "LEFT JOIN", "INNER JOIN", "WHERE", "ON", "AS", "GROUP BY", "ORDER BY"] {
-                candidates.push(CompletionItem::simple(kw, CompletionKind::Keyword, "Cláusula"));
-            }
         }
         SqlContext::ColumnOrExpr => {
             push_columns(&mut candidates);
             push_functions(&mut candidates);
-            push_tables(&mut candidates);
-            push_schemas(&mut candidates);
-            push_keywords(&mut candidates);
+            for kw in [
+                "AS", "DISTINCT", "FROM", "WHERE", "AND", "OR", "ASC", "DESC", "CASE", "WHEN",
+                "THEN", "ELSE", "END", "IS", "NOT", "NULL", "IN", "LIKE",
+            ] {
+                candidates.push(CompletionItem::simple(kw, CompletionKind::Keyword, "Keyword"));
+            }
+            if dialect == SqlDialect::PostgreSql {
+                candidates.push(CompletionItem::simple(
+                    "ILIKE",
+                    CompletionKind::Keyword,
+                    "PostgreSQL · Keyword",
+                ));
+            }
         }
         SqlContext::General => {
             push_snippets(&mut candidates);
@@ -335,14 +356,20 @@ pub fn extract_prefix(before_cursor: &str) -> &str {
     &before_cursor[start..]
 }
 
+fn strip_ident_quotes_end(s: &str) -> &str {
+    s.trim_end_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']')
+}
+
 fn extract_dot_qualifier(before_prefix: &str) -> Option<&str> {
-    let without_dot = before_prefix.strip_suffix('.')?;
-    let qual = extract_prefix(without_dot);
+    let trimmed = strip_ident_quotes_end(before_prefix);
+    let without_dot = trimmed.strip_suffix('.')?;
+    let clean = strip_ident_quotes_end(without_dot);
+    let qual = extract_prefix(clean);
     if qual.is_empty() { None } else { Some(qual) }
 }
 
 fn previous_word(before_prefix: &str) -> Option<String> {
-    let trimmed = before_prefix.trim_end();
+    let trimmed = strip_ident_quotes_end(before_prefix.trim_end()).trim_end();
     if trimmed.is_empty() {
         return None;
     }
@@ -352,6 +379,14 @@ fn previous_word(before_prefix: &str) -> Option<String> {
     } else {
         Some(word.to_ascii_uppercase())
     }
+}
+
+fn clean_ident_token(raw: &str) -> String {
+    let unquoted = raw
+        .trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']');
+    let last = unquoted.rsplit('.').next().unwrap_or(unquoted);
+    last.trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']')
+        .to_ascii_lowercase()
 }
 
 fn extract_table_aliases(sql: &str) -> BTreeMap<String, String> {
@@ -369,14 +404,14 @@ fn extract_table_aliases(sql: &str) -> BTreeMap<String, String> {
     while i + 1 < tokens.len() {
         let kw = tokens[i].to_ascii_uppercase();
         if kw == "FROM" || kw == "JOIN" || kw == "UPDATE" {
-            let raw_tbl = tokens[i + 1].trim_matches('"').trim_matches('`');
-            let tbl_name = raw_tbl.rsplit('.').next().unwrap_or(raw_tbl).to_ascii_lowercase();
+            let tbl_name = clean_ident_token(tokens[i + 1]);
             let mut alias_idx = i + 2;
             if alias_idx < tokens.len() && tokens[alias_idx].eq_ignore_ascii_case("AS") {
                 alias_idx += 1;
             }
             if alias_idx < tokens.len() {
-                let cand = tokens[alias_idx].trim_matches('"').trim_matches('`');
+                let cand = tokens[alias_idx]
+                    .trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']');
                 let upper = cand.to_ascii_uppercase();
                 if !reserved.contains(&upper.as_str())
                     && cand.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -400,8 +435,7 @@ fn extract_referenced_tables(sql: &str) -> Vec<String> {
     while i + 1 < tokens.len() {
         let kw = tokens[i].to_ascii_uppercase();
         if kw == "FROM" || kw == "JOIN" || kw == "UPDATE" || kw == "INTO" {
-            let raw_tbl = tokens[i + 1].trim_matches('"').trim_matches('`');
-            let name = raw_tbl.rsplit('.').next().unwrap_or(raw_tbl).to_ascii_lowercase();
+            let name = clean_ident_token(tokens[i + 1]);
             if !name.is_empty() && !out.contains(&name) {
                 out.push(name);
             }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -18,9 +19,9 @@ use rust_dbeaver_core::{
     parse_json_rows,
 };
 use rust_dbeaver_sql::{
-    CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql, line_col_to_byte_offset,
-    should_auto_trigger, split_statements, statement_at_offset, suggest_completions_for_dialect,
-    toggle_line_comment, tokenize_line,
+    CatalogHints, CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql,
+    line_col_to_byte_offset, should_auto_trigger, split_statements, statement_at_offset,
+    suggest_completions_for_dialect, toggle_line_comment, tokenize_line,
 };
 use rust_dbeaver_storage::{
     ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore, JsonSessionStore,
@@ -43,10 +44,10 @@ use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
 use crate::preferences_ui::{PreferencesCategory, PreferencesField, PreferencesUiState};
 use crate::sql_editor::{
-    apply_completion, backspace_at, backspace_word_at, clamp_cursor, collect_catalog_hints,
-    delete_at, delete_selection, end_position, insert_newline_with_indent, insert_text_at,
-    line_selection_columns, move_word_left, move_word_right, ordered_selection, selected_text,
-    word_bounds_at,
+    apply_completion, backspace_at, backspace_word_at, catalog_hints_from_erd, clamp_cursor,
+    collect_catalog_hints, delete_at, delete_selection, end_position, insert_newline_with_indent,
+    insert_text_at, line_selection_columns, merge_catalog_hints, move_word_left, move_word_right,
+    ordered_selection, selected_text, word_bounds_at,
 };
 use crate::structure_editor::{
     DestructiveConfirmState, StructureFormField, StructureFormState, StructureSubTab,
@@ -203,6 +204,7 @@ pub struct RootView {
     destructive_confirm: Option<DestructiveConfirmState>,
     autocomplete_items: Vec<CompletionItem>,
     autocomplete_selected: usize,
+    catalog_cache: HashMap<Uuid, CatalogHints>,
     resize: Option<ResizeState>,
     scrollbar_drag: Option<ScrollbarDragState>,
     monitoring_subtab: MonitoringSubTab,
@@ -261,6 +263,7 @@ impl RootView {
             destructive_confirm: None,
             autocomplete_items: Vec::new(),
             autocomplete_selected: 0,
+            catalog_cache: HashMap::new(),
             resize: None,
             scrollbar_drag: None,
             monitoring_subtab: MonitoringSubTab::default(),
@@ -484,6 +487,7 @@ impl RootView {
                             format!("Conectado com sucesso: {short_ver}"),
                         );
                         this.persist_connections();
+                        this.prefetch_catalog_for_connection(id, cx);
                     }
                     Ok(Err(err)) => {
                         this.state.mark_disconnected(id);
@@ -515,6 +519,7 @@ impl RootView {
     fn disconnect_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let rx = self.bridge.disconnect(id);
         self.state.mark_disconnected(id);
+        self.catalog_cache.remove(&id);
         self.state
             .push_log(LogLevel::Info, "connections", "Conexão encerrada.");
         cx.notify();
@@ -883,6 +888,42 @@ impl RootView {
         self.refresh_autocomplete(false, cx);
     }
 
+    fn prefetch_catalog_for_connection(&mut self, conn_id: Uuid, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .state
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .cloned()
+        else {
+            return;
+        };
+        let schema = match profile.driver {
+            DriverKind::PostgreSql | DriverKind::CockroachDb => "public".to_string(),
+            DriverKind::MySql | DriverKind::MariaDb => profile.database.clone(),
+            DriverKind::Sqlite => "main".to_string(),
+            DriverKind::Firebird => "PUBLIC".to_string(),
+            DriverKind::SqlServer => "dbo".to_string(),
+            DriverKind::Oracle => profile.username.to_ascii_uppercase(),
+            _ => "public".to_string(),
+        };
+        let database = profile.database.clone();
+        self.catalog_cache.entry(conn_id).or_default();
+        let rx = self.bridge.fetch_schema_erd(conn_id, database, schema);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(erd)) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    let hints = catalog_hints_from_erd(&erd);
+                    this.catalog_cache.insert(conn_id, hints);
+                    if !this.autocomplete_items.is_empty() {
+                        this.refresh_autocomplete(true, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn refresh_autocomplete(&mut self, auto_triggered: bool, cx: &mut Context<Self>) {
         let Some(WorkspaceTab::SqlEditor {
             content,
@@ -902,18 +943,24 @@ impl RootView {
             }
             return;
         }
-        let roots = self
-            .active_sql_connection_id()
+        let active_conn = self.active_sql_connection_id();
+        let needs_prefetch = active_conn.is_some_and(|id| !self.catalog_cache.contains_key(&id));
+        let roots = active_conn
             .and_then(|id| self.state.navigator_trees.get(&id))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let catalog = collect_catalog_hints(roots);
+        let tree_catalog = collect_catalog_hints(roots);
+        let catalog = match active_conn.and_then(|id| self.catalog_cache.get(&id)) {
+            Some(cached) => merge_catalog_hints(cached, &tree_catalog),
+            None => tree_catalog,
+        };
         let dialect = self.active_sql_dialect();
         self.autocomplete_items = suggest_completions_for_dialect(content, offset, &catalog, dialect);
-        if self.autocomplete_items.is_empty() {
+        if self.autocomplete_items.is_empty() || self.autocomplete_selected >= self.autocomplete_items.len() {
             self.autocomplete_selected = 0;
-        } else if self.autocomplete_selected >= self.autocomplete_items.len() {
-            self.autocomplete_selected = 0;
+        }
+        if needs_prefetch && let Some(id) = active_conn {
+            self.prefetch_catalog_for_connection(id, cx);
         }
         cx.notify();
     }
@@ -2457,9 +2504,9 @@ impl RootView {
                     clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                     insert_text_at(content, cursor_line, cursor_col, ch);
                     *dirty = true;
-                    let triggers_ac = ch
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$');
+                    let triggers_ac = ch.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$' || c == '"'
+                    });
                     ac_action = Some(triggers_ac);
                 } else {
                     return;
@@ -5918,18 +5965,32 @@ impl RootView {
                             )
                     })),
             )
-            // Popup de autocomplete contextual por dialeto
+            // Popup de autocomplete contextual por dialeto (janela deslizante sem overflow)
             .when(!self.autocomplete_items.is_empty(), |s| {
                 let dialect_label = self.active_sql_dialect().label();
-                let popup_top = (76.0 + (cursor_line as f32) * 20.0).min(280.0);
+                let popup_top = (76.0 + (cursor_line as f32) * 20.0).min(260.0);
                 let popup_left = (52.0 + (cursor_col as f32) * 7.2).min(460.0);
+                let total_items = self.autocomplete_items.len();
+                let max_visible = 8usize;
+                let window_start = self
+                    .autocomplete_selected
+                    .saturating_sub(max_visible - 1)
+                    .min(total_items.saturating_sub(max_visible));
+                let visible_items: Vec<(usize, &CompletionItem)> = self
+                    .autocomplete_items
+                    .iter()
+                    .enumerate()
+                    .skip(window_start)
+                    .take(max_visible)
+                    .collect();
+
                 s.child(
                     div()
                         .absolute()
                         .top(px(popup_top))
                         .left(px(popup_left))
-                        .w(px(360.0))
-                        .max_h(px(280.0))
+                        .w(px(380.0))
+                        .overflow_hidden()
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(palette.primary)
@@ -5941,7 +6002,7 @@ impl RootView {
                         .child(
                             div()
                                 .px_2()
-                                .py(px(2.0))
+                                .py(px(3.0))
                                 .border_b_1()
                                 .border_color(palette.border)
                                 .flex()
@@ -5957,74 +6018,69 @@ impl RootView {
                                     div()
                                         .text_xs()
                                         .text_color(palette.text_secondary)
-                                        .child(format!("{} itens", self.autocomplete_items.len())),
+                                        .child(format!("{total_items} itens")),
                                 ),
                         )
-                        .children(
-                            self.autocomplete_items
-                                .iter()
-                                .enumerate()
-                                .take(10)
-                                .map(|(idx, item)| {
-                                    let selected = idx == self.autocomplete_selected;
-                                    let badge_color = match item.kind {
-                                        CompletionKind::Table => palette.primary,
-                                        CompletionKind::Column => palette.success,
-                                        CompletionKind::Schema => palette.warning,
-                                        CompletionKind::Function => palette.primary_hover,
-                                        CompletionKind::Keyword => palette.text_secondary,
-                                        CompletionKind::Snippet => palette.text_primary,
-                                    };
+                        .children(visible_items.into_iter().map(|(idx, item)| {
+                            let selected = idx == self.autocomplete_selected;
+                            let badge_color = match item.kind {
+                                CompletionKind::Table => palette.primary,
+                                CompletionKind::Column => palette.success,
+                                CompletionKind::Schema => palette.warning,
+                                CompletionKind::Function => palette.primary_hover,
+                                CompletionKind::Keyword => palette.text_secondary,
+                                CompletionKind::Snippet => palette.text_primary,
+                            };
+                            div()
+                                .id(SharedString::from(format!("ac-{idx}")))
+                                .px_2()
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(palette.primary_tint(0.22)))
+                                .hover(|h| h.bg(palette.primary_tint(0.16)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.accept_autocomplete(idx, cx);
+                                }))
+                                .child(
                                     div()
-                                        .id(SharedString::from(format!("ac-{idx}")))
-                                        .px_2()
-                                        .py(px(4.0))
-                                        .rounded(px(4.0))
-                                        .cursor_pointer()
-                                        .when(selected, |d| d.bg(palette.primary_tint(0.22)))
-                                        .hover(|h| h.bg(palette.primary_tint(0.16)))
                                         .flex()
                                         .items_center()
-                                        .justify_between()
                                         .gap_2()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.accept_autocomplete(idx, cx);
-                                        }))
+                                        .min_w_0()
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .w(px(28.0))
-                                                        .text_xs()
-                                                        .text_color(badge_color)
-                                                        .child(item.kind.label()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(palette.text_primary)
-                                                        .truncate()
-                                                        .child(item.label.clone()),
-                                                ),
+                                                .w(px(28.0))
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(badge_color)
+                                                .child(item.kind.label()),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(palette.text_secondary)
-                                                .flex_shrink_0()
-                                                .child(item.detail.clone()),
-                                        )
-                                }),
-                        )
+                                                .text_color(palette.text_primary)
+                                                .truncate()
+                                                .child(item.label.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .flex_shrink_0()
+                                        .child(item.detail.clone()),
+                                )
+                        }))
                         .child(
                             div()
                                 .px_2()
-                                .pt(px(2.0))
+                                .py(px(3.0))
                                 .border_t_1()
                                 .border_color(palette.border)
                                 .text_xs()

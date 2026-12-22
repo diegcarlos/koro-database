@@ -1,5 +1,73 @@
-use rust_dbeaver_core::{MetadataNode, MetadataNodeKind};
+use rust_dbeaver_core::{ErdDiagram, MetadataNode, MetadataNodeKind};
 use rust_dbeaver_sql::{CatalogHints, line_col_to_byte_offset};
+
+/// Converte tabelas, colunas e schema de um `ErdDiagram` em dicas de autocomplete.
+pub fn catalog_hints_from_erd(erd: &ErdDiagram) -> CatalogHints {
+    let mut hints = CatalogHints::default();
+    let sch_name = erd.schema.trim();
+    if !sch_name.is_empty() {
+        hints.schemas.push(sch_name.to_string());
+    }
+    let sch_key = sch_name.to_ascii_lowercase();
+    for tbl in &erd.tables {
+        hints.tables.push(tbl.name.clone());
+        if !sch_key.is_empty() {
+            hints
+                .schema_tables
+                .entry(sch_key.clone())
+                .or_default()
+                .push(tbl.name.clone());
+        }
+        let tbl_key = tbl.name.to_ascii_lowercase();
+        for col in &tbl.columns {
+            hints.columns.push((col.name.clone(), col.data_type.clone()));
+            hints
+                .table_columns
+                .entry(tbl_key.clone())
+                .or_default()
+                .push((col.name.clone(), col.data_type.clone()));
+        }
+    }
+    hints.schemas.sort();
+    hints.schemas.dedup();
+    hints.tables.sort();
+    hints.tables.dedup();
+    for list in hints.schema_tables.values_mut() {
+        list.sort();
+        list.dedup();
+    }
+    hints
+}
+
+/// Mescla duas fontes de `CatalogHints` sem duplicar schemas, tabelas ou funções.
+pub fn merge_catalog_hints(base: &CatalogHints, extra: &CatalogHints) -> CatalogHints {
+    let mut out = base.clone();
+    out.schemas.extend(extra.schemas.iter().cloned());
+    out.schemas.sort();
+    out.schemas.dedup();
+    out.tables.extend(extra.tables.iter().cloned());
+    out.tables.sort();
+    out.tables.dedup();
+    out.functions.extend(extra.functions.iter().cloned());
+    out.functions.sort();
+    out.functions.dedup();
+    out.columns.extend(extra.columns.iter().cloned());
+    for (k, v) in &extra.schema_tables {
+        let entry = out.schema_tables.entry(k.clone()).or_default();
+        entry.extend(v.iter().cloned());
+        entry.sort();
+        entry.dedup();
+    }
+    for (k, v) in &extra.table_columns {
+        let entry = out.table_columns.entry(k.clone()).or_default();
+        for item in v {
+            if !entry.contains(item) {
+                entry.push(item.clone());
+            }
+        }
+    }
+    out
+}
 
 /// Coleta schemas, tabelas, colunas (agrupadas por schema/tabela) e funções
 /// já carregados na árvore de metadados para autocomplete contextual.

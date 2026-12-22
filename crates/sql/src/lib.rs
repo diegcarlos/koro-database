@@ -197,9 +197,41 @@ mod tests {
     fn auto_trigger_ignores_spaces_strings_and_comments() {
         assert!(should_auto_trigger("SELECT u", 8));
         assert!(should_auto_trigger("SELECT u.", 9));
+        assert!(should_auto_trigger("SELECT * FROM \"", 15));
         assert!(!should_auto_trigger("SELECT ", 7));
         assert!(!should_auto_trigger("SELECT 'abc", 11));
         assert!(!should_auto_trigger("SELECT 1 -- abc", 15));
+    }
+
+    #[test]
+    fn quoted_from_and_select_context_return_only_relevant_items() {
+        let mut catalog = CatalogHints {
+            schemas: vec!["public".into()],
+            tables: vec!["Acessos".into(), "Usuarios".into()],
+            columns: vec![("id".into(), "int4".into()), ("nome".into(), "text".into())],
+            ..CatalogHints::default()
+        };
+        catalog
+            .schema_tables
+            .insert("public".into(), vec!["Acessos".into(), "Usuarios".into()]);
+        catalog.table_columns.insert(
+            "acessos".into(),
+            vec![("id".into(), "int4".into()), ("nome".into(), "text".into())],
+        );
+
+        let sql_from = "SELECT * FROM \"\" LIMIT 100;";
+        let from_items =
+            suggest_completions_for_dialect(sql_from, 15, &catalog, SqlDialect::PostgreSql);
+        assert!(from_items.iter().any(|i| i.kind == CompletionKind::Table && i.label == "Acessos"));
+        assert!(!from_items.iter().any(|i| i.kind == CompletionKind::Snippet));
+        assert!(!from_items.iter().any(|i| i.label == "ILIKE"));
+
+        let sql_select = "SELECT  FROM \"Acessos\"";
+        let select_items =
+            suggest_completions_for_dialect(sql_select, 7, &catalog, SqlDialect::PostgreSql);
+        assert_eq!(select_items[0].kind, CompletionKind::Column);
+        assert_eq!(select_items[0].label, "id");
+        assert!(!select_items.iter().any(|i| i.kind == CompletionKind::Snippet));
     }
 
     #[test]
