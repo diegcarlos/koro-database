@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn settings_sanitize_clamps_phase7_fields() {
         let mut settings = AppSettings::default();
-        settings.database.default_page_size = 5;
+        settings.database.default_page_size = 0;
         settings.database.max_result_rows = 999_999;
         settings.database.default_query_timeout_secs = 1;
         settings.data_formats.import_batch_size = 0;

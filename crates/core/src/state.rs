@@ -579,7 +579,7 @@ impl AppState {
             schema,
             table,
             page: 0,
-            page_size: 100,
+            page_size: 50,
             sort: None,
             filter_where: String::new(),
             primary_key_columns: Vec::new(),

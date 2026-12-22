@@ -9,8 +9,9 @@ use gpui::{
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, DriverKind,
-    ExecutionPlanNode, IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind, MetadataPath,
-    QueryResultSet, SecretStore, SortSpec, SslMode, TablePageRequest, ThemeMode,
+    ExecutionPlanNode, IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind,
+    MetadataPath, PAGE_SIZE_MAX, PAGE_SIZE_MIN, QueryResultSet, SecretStore, SortSpec, SslMode,
+    TablePageRequest, ThemeMode,
     TransferExportOptions, TransferFormat, TransferMode, TransferReport, WorkspaceTab,
     auto_layout_erd, build_import_insert_statements, build_postgres_mutations, export_erd_mermaid,
     export_result_set, format_row_as_csv, format_row_as_sql_insert, generate_alter_table_ddl,
@@ -196,6 +197,8 @@ pub struct RootView {
     editor_dragging: bool,
     input_select_all: bool,
     grid_filter_focused: bool,
+    grid_page_size_focused: bool,
+    grid_page_size_input: String,
     grid_scroll_handle: UniformListScrollHandle,
     grid_x_scroll_handle: ScrollHandle,
     results_x_scroll_handle: ScrollHandle,
@@ -255,6 +258,8 @@ impl RootView {
             editor_dragging: false,
             input_select_all: false,
             grid_filter_focused: false,
+            grid_page_size_focused: false,
+            grid_page_size_input: "50".to_string(),
             grid_scroll_handle: UniformListScrollHandle::new(),
             grid_x_scroll_handle: ScrollHandle::new(),
             results_x_scroll_handle: ScrollHandle::new(),
@@ -996,14 +1001,22 @@ impl RootView {
         self.filter_focused = false;
         self.editor_focused = false;
         self.grid_filter_focused = false;
+        self.grid_page_size_focused = false;
         self.cell_edit = None;
         self.autocomplete_items.clear();
         let tab_idx = self
             .state
             .open_table_data_tab(connection_id, database, schema, table);
+        let applied_page_size = self
+            .state
+            .settings
+            .database
+            .default_page_size
+            .clamp(PAGE_SIZE_MIN, PAGE_SIZE_MAX);
         if let Some(WorkspaceTab::TableData { page_size, .. }) = self.state.tabs.get_mut(tab_idx) {
-            *page_size = self.state.settings.database.default_page_size;
+            *page_size = applied_page_size;
         }
+        self.grid_page_size_input = applied_page_size.to_string();
         self.load_table_page_for_tab(tab_idx, cx);
     }
 
@@ -1697,6 +1710,16 @@ impl RootView {
             return;
         }
 
+        if self.grid_page_size_focused
+            && matches!(
+                self.state.active_tab_ref(),
+                Some(WorkspaceTab::TableData { .. })
+            )
+        {
+            self.handle_grid_page_size_key(key, mods, event.keystroke.key_char.as_deref(), cx);
+            return;
+        }
+
         if self.grid_filter_focused
             && matches!(
                 self.state.active_tab_ref(),
@@ -2042,6 +2065,87 @@ impl RootView {
         self.input_select_all = sel_all;
         if changed {
             self.state.set_navigator_filter(current);
+            cx.notify();
+        }
+    }
+
+    fn apply_grid_page_size(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let fallback = self
+            .state
+            .tabs
+            .get(tab_idx)
+            .and_then(|t| match t {
+                WorkspaceTab::TableData { page_size, .. } => Some(*page_size),
+                _ => None,
+            })
+            .unwrap_or(50);
+        let parsed = self
+            .grid_page_size_input
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(fallback)
+            .clamp(PAGE_SIZE_MIN, PAGE_SIZE_MAX);
+        if let Some(WorkspaceTab::TableData {
+            page, page_size, ..
+        }) = self.state.tabs.get_mut(tab_idx)
+        {
+            *page_size = parsed;
+            *page = 0;
+        }
+        self.grid_page_size_input = parsed.to_string();
+        self.grid_page_size_focused = false;
+        self.input_select_all = false;
+        self.load_table_page_for_tab(tab_idx, cx);
+    }
+
+    fn handle_grid_page_size_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_idx = self.state.active_tab;
+        if key == "escape" {
+            if let Some(WorkspaceTab::TableData { page_size, .. }) = self.state.tabs.get(tab_idx) {
+                self.grid_page_size_input = page_size.to_string();
+            }
+            self.grid_page_size_focused = false;
+            self.input_select_all = false;
+            cx.notify();
+            return;
+        }
+        if key == "enter" {
+            self.apply_grid_page_size(tab_idx, cx);
+            return;
+        }
+        // Permite apenas dígitos e comandos de edição/clipboard
+        let ctrl_or_cmd = mods.control || mods.platform;
+        if !ctrl_or_cmd && key != "backspace" {
+            if let Some(ch) = key_char
+                && !ch.is_empty()
+                && !ch.chars().all(|c| c.is_ascii_digit())
+            {
+                return;
+            }
+        }
+        let mut sel_all = self.input_select_all;
+        let changed = Self::apply_single_line_input_key(
+            &mut self.grid_page_size_input,
+            &mut sel_all,
+            key,
+            mods,
+            key_char,
+            false,
+            cx,
+        );
+        self.input_select_all = sel_all;
+        if changed {
+            // Garante apenas dígitos após colar (Ctrl+V)
+            self.grid_page_size_input.retain(|c| c.is_ascii_digit());
+            if self.grid_page_size_input.len() > 5 {
+                self.grid_page_size_input.truncate(5);
+            }
             cx.notify();
         }
     }
@@ -4679,6 +4783,7 @@ impl RootView {
                                         .on_click(move |_, _, cx| {
                                             entity_clone.update(cx, |this, cx| {
                                                 this.grid_filter_focused = false;
+                                                this.grid_page_size_focused = false;
                                                 this.editor_focused = false;
                                                 this.cell_edit = None;
                                                 if let Some(WorkspaceTab::TableData {
@@ -4748,6 +4853,7 @@ impl RootView {
                                     .gap_1()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.grid_filter_focused = true;
+                                        this.grid_page_size_focused = false;
                                         this.filter_focused = false;
                                         this.editor_focused = false;
                                         this.cell_edit = None;
@@ -4783,64 +4889,6 @@ impl RootView {
                                         this.load_table_page_for_tab(tab_idx, cx);
                                     }))
                                     .child(icon(IconName::Refresh, 13.0, palette.primary)),
-                            )
-                            .child(
-                                div()
-                                    .id("dg-prev")
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(if page > 0 {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(WorkspaceTab::TableData { page, .. }) =
-                                            this.state.tabs.get_mut(tab_idx)
-                                            && *page > 0
-                                        {
-                                            *page -= 1;
-                                            this.load_table_page_for_tab(tab_idx, cx);
-                                        }
-                                    }))
-                                    .child("Anterior"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(format!("Pág. {} ({}/pág)", page + 1, page_size)),
-                            )
-                            .child(
-                                div()
-                                    .id("dg-next")
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(if has_more {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if has_more
-                                            && let Some(WorkspaceTab::TableData { page, .. }) =
-                                                this.state.tabs.get_mut(tab_idx)
-                                        {
-                                            *page += 1;
-                                            this.load_table_page_for_tab(tab_idx, cx);
-                                        }
-                                    }))
-                                    .child("Próxima"),
                             ),
                     )
                     .child(
@@ -5423,6 +5471,7 @@ impl RootView {
                                                 .text_color(palette.primary)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.grid_filter_focused = false;
+                                                    this.grid_page_size_focused = false;
                                                     this.editor_focused = false;
                                                     this.cell_edit = Some(
                                                         InlineEditState::from_cell(
@@ -5463,6 +5512,182 @@ impl RootView {
                             .child("Copiar célula"),
                     ),
             )
+            // Barra de paginação dedicada (Prev / Next / Limite configurável)
+            .child({
+                let range_label = if total_rows == 0 {
+                    "0 registros".to_string()
+                } else {
+                    let start = page * page_size + 1;
+                    let end = page * page_size + total_rows;
+                    let plus = if has_more { "+" } else { "" };
+                    format!("Exibindo {start}–{end}{plus}")
+                };
+                let page_size_display = if self.grid_page_size_focused {
+                    if self.grid_page_size_input.is_empty() {
+                        "|".to_string()
+                    } else {
+                        format!("{}|", self.grid_page_size_input)
+                    }
+                } else {
+                    page_size.to_string()
+                };
+
+                div()
+                    .w_full()
+                    .px_3()
+                    .py(px(6.0))
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .bg(palette.surface)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("dg-prev")
+                                    .px_3()
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if page > 0 {
+                                        palette.primary
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(if page > 0 {
+                                        palette.primary_tint(0.14)
+                                    } else {
+                                        gpui::Hsla::from(palette.background)
+                                    })
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(if page > 0 {
+                                        palette.text_primary
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.grid_page_size_focused = false;
+                                        if let Some(WorkspaceTab::TableData { page, .. }) =
+                                            this.state.tabs.get_mut(tab_idx)
+                                            && *page > 0
+                                        {
+                                            *page -= 1;
+                                            this.load_table_page_for_tab(tab_idx, cx);
+                                        }
+                                    }))
+                                    .child("◀ Prev"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("Página {} · {range_label}", page + 1)),
+                            )
+                            .child(
+                                div()
+                                    .id("dg-next")
+                                    .px_3()
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if has_more {
+                                        palette.primary
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(if has_more {
+                                        palette.primary_tint(0.14)
+                                    } else {
+                                        gpui::Hsla::from(palette.background)
+                                    })
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(if has_more {
+                                        palette.text_primary
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.grid_page_size_focused = false;
+                                        if has_more
+                                            && let Some(WorkspaceTab::TableData { page, .. }) =
+                                                this.state.tabs.get_mut(tab_idx)
+                                        {
+                                            *page += 1;
+                                            this.load_table_page_for_tab(tab_idx, cx);
+                                        }
+                                    }))
+                                    .child("Next ▶"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child("Limite:"),
+                            )
+                            .child(
+                                div()
+                                    .id("dg-page-size")
+                                    .w(px(64.0))
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if self.grid_page_size_focused {
+                                        palette.primary
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(palette.background)
+                                    .cursor_text()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.grid_page_size_focused = true;
+                                        this.grid_filter_focused = false;
+                                        this.filter_focused = false;
+                                        this.editor_focused = false;
+                                        this.cell_edit = None;
+                                        this.grid_page_size_input = page_size.to_string();
+                                        this.input_select_all = true;
+                                        cx.notify();
+                                    }))
+                                    .child(page_size_display),
+                            )
+                            .child(
+                                div()
+                                    .id("dg-page-size-apply")
+                                    .px_2()
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .bg(palette.primary)
+                                    .hover(|h| h.bg(palette.primary_hover))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(palette.text_on_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_grid_page_size(tab_idx, cx);
+                                    }))
+                                    .child("Aplicar"),
+                            ),
+                    )
+            })
             .into_any_element()
     }
 
@@ -7445,6 +7670,7 @@ impl RootView {
                                         this.editor_focused = false;
                                         this.filter_focused = false;
                                         this.grid_filter_focused = false;
+                                        this.grid_page_size_focused = false;
                                         cx.notify();
                                     }))
                                     .child(format!(
@@ -7760,6 +7986,7 @@ impl RootView {
                                                         this.editor_focused = false;
                                                         this.filter_focused = false;
                                                         this.grid_filter_focused = false;
+                                                        this.grid_page_size_focused = false;
                                                         cx.notify();
                                                     }))
                                                     .child(if val.is_empty() && !is_f {

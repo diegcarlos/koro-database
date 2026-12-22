@@ -18,8 +18,8 @@ pub const EDITOR_FONT_SIZE_MIN: u16 = 10;
 pub const EDITOR_FONT_SIZE_MAX: u16 = 28;
 
 /// Limites válidos para tamanho de página no Data Grid.
-pub const PAGE_SIZE_MIN: usize = 25;
-pub const PAGE_SIZE_MAX: usize = 1000;
+pub const PAGE_SIZE_MIN: usize = 1;
+pub const PAGE_SIZE_MAX: usize = 10_000;
 
 /// Limites válidos para máximo de linhas retornadas no SQL Editor.
 pub const MAX_RESULT_ROWS_MIN: usize = 50;
@@ -152,7 +152,7 @@ pub struct DatabaseSettings {
 impl Default for DatabaseSettings {
     fn default() -> Self {
         Self {
-            default_page_size: 100,
+            default_page_size: 50,
             max_result_rows: 500,
             default_query_timeout_secs: 30,
         }
