@@ -3,7 +3,7 @@ name = "rust_dbeaver_app"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "Interface desktop nativa em GPUI para o RustDBeaver"
+description = "KORO - Database Studio: interface desktop nativa em GPUI"
 
 [[bin]]
 name = "rust-dbeaver"
@@ -23,3 +23,12 @@ rust_dbeaver_sql.workspace = true
 rust_dbeaver_postgres.workspace = true
 rust_dbeaver_sqlite.workspace = true
 rust_dbeaver_mysql.workspace = true
+
+[package.metadata.generate-rpm]
+name = "koro-database-studio"
+auto-req = "auto"
+assets = [
+    { source = "../../target/release/rust-dbeaver", dest = "/usr/bin/koro-database-studio", mode = "755" },
+    { source = "../../packaging/linux/koro-database-studio.desktop", dest = "/usr/share/applications/koro-database-studio.desktop", mode = "644" },
+    { source = "../../assets/logos/ico.png", dest = "/usr/share/icons/hicolor/256x256/apps/koro-database-studio.png", mode = "644" },
+]

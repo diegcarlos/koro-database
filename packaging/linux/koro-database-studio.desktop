@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=KORO - Database Studio
+GenericName=Database Studio
+Comment=Cliente SQL e gerenciador de bancos de dados nativo em Rust e GPUI
+Exec=/usr/bin/koro-database-studio
+Icon=koro-database-studio
+StartupWMClass=koro-database-studio
+Type=Application
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;database;postgres;mysql;mariadb;sqlite;dbeaver;koro;
