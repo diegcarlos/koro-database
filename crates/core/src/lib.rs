@@ -14,6 +14,7 @@ pub mod grid;
 pub mod metadata;
 pub mod query;
 pub mod security;
+pub mod session;
 pub mod settings;
 pub mod state;
 pub mod tools;
@@ -39,9 +40,13 @@ pub use query::{
     CellValue, ColumnInfo, QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet,
 };
 pub use security::{InMemorySecretStore, SecretStore};
+pub use session::{SavedTab, SessionSnapshot};
 pub use settings::{
-    AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, EDITOR_FONT_SIZE_MAX,
-    EDITOR_FONT_SIZE_MIN, EditorSettings, LayoutSettings, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, DataFormatSettings,
+    DatabaseSettings, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
+    GeneralSettings, IMPORT_BATCH_MAX, IMPORT_BATCH_MIN, KEYBINDING_DEFS, KeybindingSettings,
+    LayoutSettings, MAX_RESULT_ROWS_MAX, MAX_RESULT_ROWS_MIN, PAGE_SIZE_MAX, PAGE_SIZE_MIN,
+    QUERY_TIMEOUT_MAX, QUERY_TIMEOUT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SecuritySettings,
     ThemeMode,
 };
 pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, MAX_QUERY_HISTORY, WorkspaceTab};
@@ -637,5 +642,68 @@ mod tests {
             "REVOKE ALL ON TABLE \"public\".\"users\" FROM \"app_ro\";"
         );
         assert!(generate_grant_sql("DROP_ALL", "public", "users", "app_ro").is_err());
+    }
+
+    #[test]
+    fn settings_sanitize_clamps_phase7_fields() {
+        let mut settings = AppSettings::default();
+        settings.database.default_page_size = 5;
+        settings.database.max_result_rows = 999_999;
+        settings.database.default_query_timeout_secs = 1;
+        settings.data_formats.import_batch_size = 0;
+        settings.data_formats.null_display = "  ".into();
+        settings.data_formats.csv_delimiter = String::new();
+        settings.keybindings.bindings.clear();
+
+        let sanitized = settings.sanitized();
+        assert_eq!(sanitized.database.default_page_size, PAGE_SIZE_MIN);
+        assert_eq!(sanitized.database.max_result_rows, MAX_RESULT_ROWS_MAX);
+        assert_eq!(sanitized.database.default_query_timeout_secs, QUERY_TIMEOUT_MIN);
+        assert_eq!(sanitized.data_formats.import_batch_size, IMPORT_BATCH_MIN);
+        assert_eq!(sanitized.data_formats.null_display, "NULL");
+        assert_eq!(sanitized.data_formats.csv_delimiter, ",");
+        assert_eq!(
+            sanitized.keybindings.get_or_default("open_preferences"),
+            "ctrl-,"
+        );
+    }
+
+    #[test]
+    fn session_snapshot_capture_and_restore_roundtrip() {
+        let mut state = empty_state();
+        let tab_idx = state.open_sql_tab();
+        if let Some(WorkspaceTab::SqlEditor {
+            content,
+            cursor_line,
+            cursor_col,
+            ..
+        }) = state.tabs.get_mut(tab_idx)
+        {
+            *content = "SELECT 42;".into();
+            *cursor_line = 0;
+            *cursor_col = 10;
+        }
+        state.open_preferences_tab();
+        state.active_tab = tab_idx;
+
+        let snapshot = state.capture_session_snapshot();
+        // Preferences não deve ser persistido no snapshot
+        assert_eq!(snapshot.tabs.len(), 2);
+
+        let mut restored_state = empty_state();
+        restored_state.restore_session_snapshot(snapshot);
+        assert_eq!(restored_state.tabs.len(), 2);
+        assert_eq!(restored_state.active_tab, 1);
+        match restored_state.active_tab_ref() {
+            Some(WorkspaceTab::SqlEditor {
+                content,
+                cursor_col,
+                ..
+            }) => {
+                assert_eq!(content, "SELECT 42;");
+                assert_eq!(*cursor_col, 10);
+            }
+            other => panic!("esperava SqlEditor, recebeu {other:?}"),
+        }
     }
 }

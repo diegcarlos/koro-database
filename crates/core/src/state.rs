@@ -12,6 +12,7 @@ use crate::driver::DriverDescriptor;
 use crate::grid::{PendingChanges, SortSpec};
 use crate::metadata::MetadataNode;
 use crate::query::{QueryHistoryConfig, QueryHistoryEntry, QueryMessage, QueryResultSet};
+use crate::session::{SavedTab, SessionSnapshot};
 use crate::settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN,
@@ -128,6 +129,8 @@ pub enum WorkspaceTab {
         snapshot: Option<RolesSnapshot>,
         error: Option<String>,
     },
+    /// Aba de Preferências e Atalhos configuráveis da aplicação.
+    Preferences,
 }
 
 impl WorkspaceTab {
@@ -143,6 +146,7 @@ impl WorkspaceTab {
             Self::ErDiagram { title, .. } => title.as_str(),
             Self::DataTransfer { title, .. } => title.as_str(),
             Self::UserManager { title, .. } => title.as_str(),
+            Self::Preferences => "Preferências",
         }
     }
 }
@@ -781,6 +785,116 @@ impl AppState {
         let new_index = self.tabs.len() - 1;
         self.active_tab = new_index;
         new_index
+    }
+
+    /// Abre ou reutiliza a aba de Preferências da aplicação.
+    pub fn open_preferences_tab(&mut self) -> usize {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, WorkspaceTab::Preferences))
+        {
+            self.active_tab = idx;
+            return idx;
+        }
+        self.tabs.push(WorkspaceTab::Preferences);
+        let new_index = self.tabs.len() - 1;
+        self.active_tab = new_index;
+        new_index
+    }
+
+    /// Captura um snapshot serializável das abas recuperáveis da sessão atual.
+    pub fn capture_session_snapshot(&self) -> SessionSnapshot {
+        let mut tabs = Vec::new();
+        for tab in &self.tabs {
+            match tab {
+                WorkspaceTab::Welcome => tabs.push(SavedTab::Welcome),
+                WorkspaceTab::SqlEditor {
+                    title,
+                    content,
+                    file_path,
+                    connection_id,
+                    cursor_line,
+                    cursor_col,
+                    ..
+                } => tabs.push(SavedTab::SqlEditor {
+                    title: title.clone(),
+                    content: content.clone(),
+                    file_path: file_path.clone(),
+                    connection_id: *connection_id,
+                    cursor_line: *cursor_line,
+                    cursor_col: *cursor_col,
+                }),
+                _ => {}
+            }
+        }
+        if tabs.is_empty() {
+            tabs.push(SavedTab::Welcome);
+        }
+        let active_tab = self.active_tab.min(tabs.len() - 1);
+        SessionSnapshot {
+            tabs,
+            active_tab,
+            selected_connection_id: self.selected_connection_id,
+            saved_at_unix: now_unix(),
+        }
+    }
+
+    /// Restaura abas SQL e seleção de conexão a partir de um snapshot persistido.
+    pub fn restore_session_snapshot(&mut self, snapshot: SessionSnapshot) {
+        if snapshot.tabs.is_empty() {
+            return;
+        }
+        let valid_conn_ids: BTreeSet<Uuid> = self.connections.iter().map(|c| c.id).collect();
+        let mut restored = Vec::new();
+        let mut max_sql_num = 0usize;
+
+        for saved in snapshot.tabs {
+            match saved {
+                SavedTab::Welcome => restored.push(WorkspaceTab::Welcome),
+                SavedTab::SqlEditor {
+                    title,
+                    content,
+                    file_path,
+                    connection_id,
+                    cursor_line,
+                    cursor_col,
+                } => {
+                    if let Some(num) = title
+                        .strip_prefix("Script-")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        max_sql_num = max_sql_num.max(num);
+                    }
+                    let conn_id = connection_id.filter(|cid| valid_conn_ids.contains(cid));
+                    restored.push(WorkspaceTab::SqlEditor {
+                        id: Uuid::new_v4(),
+                        title,
+                        content,
+                        dirty: false,
+                        file_path,
+                        connection_id: conn_id,
+                        cursor_line,
+                        cursor_col,
+                        running: false,
+                        last_result: None,
+                        last_error: None,
+                    });
+                }
+            }
+        }
+
+        if restored.is_empty() {
+            restored.push(WorkspaceTab::Welcome);
+        }
+        self.tabs = restored;
+        self.active_tab = snapshot.active_tab.min(self.tabs.len() - 1);
+        self.selected_connection_id = snapshot
+            .selected_connection_id
+            .filter(|cid| valid_conn_ids.contains(cid));
+        if max_sql_num >= self.next_sql_number {
+            self.next_sql_number = max_sql_num + 1;
+        }
     }
 
     /// Seleciona uma aba pelo índice, ignorando índices fora da faixa.

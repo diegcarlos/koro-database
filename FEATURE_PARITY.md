@@ -117,5 +117,5 @@
 | Execution Plans (`EXPLAIN` / `EXPLAIN ANALYZE`) | Monitoramento | Média | PostgreSQL | TESTED | Explain Plan Tab | `parses_postgres_explain_json_nested_plan` | Visualização em árvore com barra de custo proporcional + toggle JSON bruto |
 | Sessions, Locks e Database Stats | Monitoramento | Média | PostgreSQL | IMPLEMENTED | Session Manager | Compilado; requer servidor PG real | `pg_stat_activity`, `pg_locks`, `pg_stat_database` e cancel/terminate de backend |
 | Gerenciamento de Usuários, Roles e Grants | Segurança | Média | PostgreSQL | TESTED | Users/Roles Editor | `generates_role_and_grant_sql` | Listar/criar/excluir roles (modal destrutivo) e `GRANT`/`REVOKE` de privilégios |
-| Tela completa de Preferências por categoria | Configurações | Média | Todos | NOT_STARTED | Eclipse Preferences | — | Planejado para Fase 7 |
-| Recuperação de sessão e atalhos configuráveis | Acabamento | Média | Todos | NOT_STARTED | Workbench State | — | Planejado para Fase 7 |
+| Tela completa de Preferências por categoria | Configurações | Média | Todos | TESTED | Eclipse Preferences | `settings_sanitize_clamps_phase7_fields` | 7 categorias (Geral, Aparência, SQL Editor, Banco, Formatos, Segurança, Atalhos) integradas ao app |
+| Recuperação de sessão e atalhos configuráveis | Acabamento | Média | Todos | TESTED | Workbench State | `session_snapshot_capture_and_restore_roundtrip` + `session_store_roundtrip_and_clear` | Persistência atômica `session.json` + recarga dinâmica de atalhos com `KeyBinding::load` |

@@ -54,4 +54,9 @@ impl AppPaths {
     pub fn exports_dir(&self) -> PathBuf {
         self.config_dir.join("exports")
     }
+
+    /// Caminho completo do arquivo JSON de recuperação de sessão.
+    pub fn session_file(&self) -> PathBuf {
+        self.config_dir.join("session.json")
+    }
 }

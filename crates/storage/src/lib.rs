@@ -5,6 +5,7 @@ pub mod history_store;
 pub mod paths;
 pub mod script_io;
 pub mod secret_store;
+pub mod session_store;
 pub mod settings_store;
 pub mod transfer_io;
 
@@ -13,6 +14,7 @@ pub use history_store::{HistoryStore, JsonHistoryStore};
 pub use paths::AppPaths;
 pub use script_io::{load_sql_script, save_sql_script};
 pub use secret_store::LocalSecretStore;
+pub use session_store::{JsonSessionStore, SessionStore};
 pub use settings_store::{JsonSettingsStore, SettingsStore};
 pub use transfer_io::{read_transfer_file, write_transfer_file};
 
@@ -174,5 +176,40 @@ mod tests {
         write_transfer_file(&export_path, content).unwrap();
         assert!(export_path.exists());
         assert_eq!(read_transfer_file(&export_path).unwrap(), content);
+    }
+
+    #[test]
+    fn session_store_roundtrip_and_clear() {
+        use rust_dbeaver_core::{SavedTab, SessionSnapshot};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let store = JsonSessionStore::new(&paths);
+
+        assert!(store.load().unwrap().is_none());
+
+        let snapshot = SessionSnapshot {
+            tabs: vec![
+                SavedTab::Welcome,
+                SavedTab::SqlEditor {
+                    title: "Script-1".into(),
+                    content: "SELECT 1;".into(),
+                    file_path: None,
+                    connection_id: None,
+                    cursor_line: 0,
+                    cursor_col: 9,
+                },
+            ],
+            active_tab: 1,
+            selected_connection_id: None,
+            saved_at_unix: 1_700_000_001,
+        };
+
+        store.save(&snapshot).unwrap();
+        let loaded = store.load().unwrap().expect("sessão salva");
+        assert_eq!(loaded, snapshot);
+
+        store.clear().unwrap();
+        assert!(store.load().unwrap().is_none());
     }
 }

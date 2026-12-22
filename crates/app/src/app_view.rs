@@ -3,15 +3,15 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
-    div, point, prelude::*, px, uniform_list,
+    MouseUpEvent, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
+    point, prelude::*, px, uniform_list,
 };
 use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, ExecutionPlanNode,
-    IndexSpec, LogLevel, MetadataNode, MetadataNodeKind, MetadataPath, QueryResultSet,
-    SecretStore, SortSpec, SslMode, TablePageRequest, ThemeMode, TransferExportOptions,
-    TransferFormat, TransferMode, TransferReport, WorkspaceTab, auto_layout_erd,
-    build_import_insert_statements, build_postgres_mutations, export_erd_mermaid,
+    IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind, MetadataPath,
+    QueryResultSet, SecretStore, SortSpec, SslMode, TablePageRequest, ThemeMode,
+    TransferExportOptions, TransferFormat, TransferMode, TransferReport, WorkspaceTab,
+    auto_layout_erd, build_import_insert_statements, build_postgres_mutations, export_erd_mermaid,
     export_result_set, format_row_as_csv, format_row_as_sql_insert, generate_alter_table_ddl,
     generate_create_role_sql, generate_create_table_ddl, generate_drop_role_sql,
     generate_drop_table_ddl, generate_grant_sql, generate_revoke_sql, parse_csv_rows,
@@ -22,15 +22,16 @@ use rust_dbeaver_sql::{
     statement_at_offset, suggest_completions, toggle_line_comment, tokenize_line,
 };
 use rust_dbeaver_storage::{
-    ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore, JsonSettingsStore,
-    SettingsStore, read_transfer_file, save_sql_script, write_transfer_file,
+    ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore, JsonSessionStore,
+    JsonSettingsStore, SessionStore, SettingsStore, read_transfer_file, save_sql_script,
+    write_transfer_file,
 };
 use uuid::Uuid;
 
 use crate::actions::{
-    ClearLogs, CloseActiveTab, CloseOverlay, FormatSql, NewSqlTab, Quit, RunCurrentStatement,
-    RunFullScript, SaveSqlScript, ToggleBottomPanel, ToggleCommandPalette, ToggleComment,
-    ToggleSidebar, ToggleTheme, TriggerAutocomplete,
+    ClearLogs, CloseActiveTab, CloseOverlay, FormatSql, NewSqlTab, OpenPreferences, Quit,
+    RunCurrentStatement, RunFullScript, SaveSqlScript, ToggleBottomPanel, ToggleCommandPalette,
+    ToggleComment, ToggleSidebar, ToggleTheme, TriggerAutocomplete, register_keybindings,
 };
 use crate::advanced_tools::{
     ErdDragState, MonitoringSubTab, TransferField, TransferFormState, UserField, UserFormState,
@@ -39,6 +40,7 @@ use crate::assets::{IconName, icon};
 use crate::bridge::AsyncBridge;
 use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
+use crate::preferences_ui::{PreferencesCategory, PreferencesField, PreferencesUiState};
 use crate::sql_editor::{
     apply_completion, backspace_at, clamp_cursor, collect_catalog_hints, delete_at,
     insert_newline_with_indent, insert_text_at,
@@ -48,7 +50,6 @@ use crate::structure_editor::{
 };
 use crate::theme::ThemePalette;
 
-const MAX_RESULT_ROWS: usize = 500;
 const GRID_ROW_NUM_WIDTH: f32 = 46.0;
 const GRID_COL_WIDTH: f32 = 160.0;
 const RESULTS_ROW_NUM_WIDTH: f32 = 38.0;
@@ -131,6 +132,7 @@ struct ScrollbarDragState {
 #[derive(Debug, Clone, Copy)]
 enum PaletteCommand {
     OpenCommandPalette,
+    OpenPreferences,
     NewConnection,
     NewTableStructure,
     NewSqlTab,
@@ -164,7 +166,6 @@ struct MenuEntry {
 
 enum MenuEntryAction {
     Command(PaletteCommand),
-    FutureFeature { phase: &'static str, name: &'static str },
 }
 
 /// View raiz do aplicativo desktop em GPUI.
@@ -176,6 +177,7 @@ pub struct RootView {
     settings_store: JsonSettingsStore,
     connections_store: JsonConnectionsStore,
     history_store: JsonHistoryStore,
+    session_store: JsonSessionStore,
     scripts_dir: PathBuf,
     exports_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
@@ -201,6 +203,7 @@ pub struct RootView {
     transfer_form: TransferFormState,
     user_form: UserFormState,
     erd_drag: Option<ErdDragState>,
+    prefs_ui: PreferencesUiState,
     persistence_status: SharedString,
 }
 
@@ -212,6 +215,7 @@ impl RootView {
         settings_store: JsonSettingsStore,
         connections_store: JsonConnectionsStore,
         history_store: JsonHistoryStore,
+        session_store: JsonSessionStore,
         scripts_dir: PathBuf,
         exports_dir: PathBuf,
         secret_store: Arc<dyn SecretStore>,
@@ -228,6 +232,7 @@ impl RootView {
             settings_store,
             connections_store,
             history_store,
+            session_store,
             scripts_dir,
             exports_dir,
             secret_store,
@@ -253,6 +258,7 @@ impl RootView {
             transfer_form: TransferFormState::default(),
             user_form: UserFormState::default(),
             erd_drag: None,
+            prefs_ui: PreferencesUiState::default(),
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
 
@@ -275,8 +281,22 @@ impl RootView {
         }
     }
 
+    fn persist_session(&mut self) {
+        if !self.state.settings.general.auto_save_session {
+            return;
+        }
+        let snapshot = self.state.capture_session_snapshot();
+        if let Err(err) = self.session_store.save(&snapshot) {
+            self.state
+                .push_log(LogLevel::Error, "session", err.to_string());
+        }
+    }
+
     fn persist_connections(&mut self) {
-        if let Err(err) = self.connections_store.save(&self.state.connections_config()) {
+        if let Err(err) = self
+            .connections_store
+            .save(&self.state.connections_config())
+        {
             self.state
                 .push_log(LogLevel::Error, "storage", err.to_string());
             self.persistence_status = SharedString::from("Erro ao salvar conexões");
@@ -430,7 +450,11 @@ impl RootView {
         self.state.push_log(
             LogLevel::Info,
             "connections",
-            format!("Conectando a '{}' ({})...", profile.name, profile.endpoint_label()),
+            format!(
+                "Conectando a '{}' ({})...",
+                profile.name,
+                profile.endpoint_label()
+            ),
         );
         let rx = self.bridge.connect(profile);
         cx.notify();
@@ -671,10 +695,11 @@ impl RootView {
             }
         };
 
+        let max_rows = self.state.settings.database.max_result_rows;
         self.autocomplete_items.clear();
         let rx = self
             .bridge
-            .execute_query(conn_id, sql_to_run.clone(), MAX_RESULT_ROWS);
+            .execute_query(conn_id, sql_to_run.clone(), max_rows);
         self.state
             .push_log(LogLevel::Info, "sql", "Executando consulta SQL...");
         cx.notify();
@@ -693,7 +718,7 @@ impl RootView {
                             )
                         } else if res.truncated {
                             format!(
-                                "{row_count} linha(s) exibidas (limite de {MAX_RESULT_ROWS} atingido) em {elapsed} ms."
+                                "{row_count} linha(s) exibidas (limite de {max_rows} atingido) em {elapsed} ms."
                             )
                         } else {
                             format!("{row_count} linha(s) retornada(s) em {elapsed} ms.")
@@ -770,8 +795,11 @@ impl RootView {
             return;
         };
         let rx = self.bridge.cancel_query(conn_id);
-        self.state
-            .push_log(LogLevel::Warning, "sql", "Solicitando cancelamento da consulta...");
+        self.state.push_log(
+            LogLevel::Warning,
+            "sql",
+            "Solicitando cancelamento da consulta...",
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -881,6 +909,9 @@ impl RootView {
         let tab_idx = self
             .state
             .open_table_data_tab(connection_id, database, schema, table);
+        if let Some(WorkspaceTab::TableData { page_size, .. }) = self.state.tabs.get_mut(tab_idx) {
+            *page_size = self.state.settings.database.default_page_size;
+        }
         self.load_table_page_for_tab(tab_idx, cx);
     }
 
@@ -1026,7 +1057,8 @@ impl RootView {
                     Ok(stmts) => (*connection_id, database.clone(), stmts),
                     Err(err) => {
                         self.state.push_message(true, err.to_string());
-                        self.state.push_log(LogLevel::Error, "data_grid", err.to_string());
+                        self.state
+                            .push_log(LogLevel::Error, "data_grid", err.to_string());
                         self.state.select_bottom_tab(BottomPanelTab::Messages);
                         cx.notify();
                         return;
@@ -1038,8 +1070,11 @@ impl RootView {
 
         let (conn_id, database, stmts) = payload;
         let rx = self.bridge.apply_table_changes(conn_id, database, stmts);
-        self.state
-            .push_log(LogLevel::Info, "data_grid", "Aplicando alterações em transação...");
+        self.state.push_log(
+            LogLevel::Info,
+            "data_grid",
+            "Aplicando alterações em transação...",
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -1049,7 +1084,9 @@ impl RootView {
                     Ok(Ok(affected)) => {
                         this.state.push_message(
                             false,
-                            format!("Transação concluída (COMMIT): {affected} linha(s) afetada(s)."),
+                            format!(
+                                "Transação concluída (COMMIT): {affected} linha(s) afetada(s)."
+                            ),
                         );
                         this.state.push_log(
                             LogLevel::Info,
@@ -1059,12 +1096,13 @@ impl RootView {
                         this.load_table_page_for_tab(tab_idx, cx);
                     }
                     Ok(Err(err)) => {
-                        this.state.push_message(
-                            true,
-                            format!("Alterações revertidas (ROLLBACK): {err}"),
-                        );
                         this.state
-                            .push_log(LogLevel::Error, "data_grid", format!("ROLLBACK: {err}"));
+                            .push_message(true, format!("Alterações revertidas (ROLLBACK): {err}"));
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "data_grid",
+                            format!("ROLLBACK: {err}"),
+                        );
                         this.state.select_bottom_tab(BottomPanelTab::Messages);
                     }
                     Err(_) => {}
@@ -1150,8 +1188,11 @@ impl RootView {
         let row = Self::effective_row(res, pending, *r_idx);
         let sql = format_row_as_sql_insert(schema, table, &res.columns, &row);
         cx.write_to_clipboard(ClipboardItem::new_string(sql));
-        self.state
-            .push_log(LogLevel::Info, "clipboard", "Linha copiada como SQL INSERT.");
+        self.state.push_log(
+            LogLevel::Info,
+            "clipboard",
+            "Linha copiada como SQL INSERT.",
+        );
         cx.notify();
     }
 
@@ -1163,7 +1204,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.structure_form = StructureFormState::default();
-        self.state.open_new_table_tab(connection_id, database, schema);
+        self.state
+            .open_new_table_tab(connection_id, database, schema);
         cx.notify();
     }
 
@@ -1219,8 +1261,11 @@ impl RootView {
                             *draft = spec;
                             *loading = false;
                         }
-                        this.state
-                            .push_log(LogLevel::Info, "ddl", "Estrutura da tabela carregada.");
+                        this.state.push_log(
+                            LogLevel::Info,
+                            "ddl",
+                            "Estrutura da tabela carregada.",
+                        );
                     }
                     Ok(Err(err)) => {
                         if let Some(WorkspaceTab::TableStructure { loading, .. }) =
@@ -1242,41 +1287,43 @@ impl RootView {
 
     fn apply_structure_ddl(&mut self, cx: &mut Context<Self>) {
         let tab_idx = self.state.active_tab;
-        let (conn_id, database, statements, destructive, is_new) = match self.state.tabs.get(tab_idx)
-        {
-            Some(WorkspaceTab::TableStructure {
-                connection_id,
-                database,
-                original,
-                draft,
-                ..
-            }) => {
-                if draft.is_new {
-                    match generate_create_table_ddl(draft) {
-                        Ok(stmts) => (*connection_id, database.clone(), stmts, false, true),
-                        Err(err) => {
-                            self.state.push_message(true, err.to_string());
-                            self.state.select_bottom_tab(BottomPanelTab::Messages);
-                            cx.notify();
-                            return;
+        let (conn_id, database, statements, destructive, is_new) =
+            match self.state.tabs.get(tab_idx) {
+                Some(WorkspaceTab::TableStructure {
+                    connection_id,
+                    database,
+                    original,
+                    draft,
+                    ..
+                }) => {
+                    if draft.is_new {
+                        match generate_create_table_ddl(draft) {
+                            Ok(stmts) => (*connection_id, database.clone(), stmts, false, true),
+                            Err(err) => {
+                                self.state.push_message(true, err.to_string());
+                                self.state.select_bottom_tab(BottomPanelTab::Messages);
+                                cx.notify();
+                                return;
+                            }
                         }
-                    }
-                } else if let Some(orig) = original {
-                    match generate_alter_table_ddl(orig, draft) {
-                        Ok((stmts, destr)) => (*connection_id, database.clone(), stmts, destr, false),
-                        Err(err) => {
-                            self.state.push_message(true, err.to_string());
-                            self.state.select_bottom_tab(BottomPanelTab::Messages);
-                            cx.notify();
-                            return;
+                    } else if let Some(orig) = original {
+                        match generate_alter_table_ddl(orig, draft) {
+                            Ok((stmts, destr)) => {
+                                (*connection_id, database.clone(), stmts, destr, false)
+                            }
+                            Err(err) => {
+                                self.state.push_message(true, err.to_string());
+                                self.state.select_bottom_tab(BottomPanelTab::Messages);
+                                cx.notify();
+                                return;
+                            }
                         }
+                    } else {
+                        return;
                     }
-                } else {
-                    return;
                 }
-            }
-            _ => return,
-        };
+                _ => return,
+            };
 
         if statements.is_empty() {
             self.state
@@ -1331,8 +1378,12 @@ impl RootView {
                         if close_tab_on_success {
                             this.state.close_tab(tab_idx);
                         } else if was_new {
-                            if let Some(WorkspaceTab::TableStructure { draft, table, title, .. }) =
-                                this.state.tabs.get_mut(tab_idx)
+                            if let Some(WorkspaceTab::TableStructure {
+                                draft,
+                                table,
+                                title,
+                                ..
+                            }) = this.state.tabs.get_mut(tab_idx)
                             {
                                 draft.is_new = false;
                                 *table = draft.table.clone();
@@ -1467,6 +1518,7 @@ impl RootView {
                     format!("Script salvo em {saved_path}"),
                 );
                 self.persistence_status = SharedString::from("Script SQL salvo");
+                self.persist_session();
             }
             Err(err) => {
                 self.state
@@ -1511,6 +1563,13 @@ impl RootView {
             return;
         }
 
+        if self.prefs_ui.editing_field.is_some()
+            && matches!(self.state.active_tab_ref(), Some(WorkspaceTab::Preferences))
+        {
+            self.handle_preferences_key(key, mods, event.keystroke.key_char.as_deref(), cx);
+            return;
+        }
+
         if self.transfer_form.active_field.is_some()
             && matches!(
                 self.state.active_tab_ref(),
@@ -1532,30 +1591,34 @@ impl RootView {
         }
 
         if self.grid_filter_focused
-            && matches!(self.state.active_tab_ref(), Some(WorkspaceTab::TableData { .. }))
+            && matches!(
+                self.state.active_tab_ref(),
+                Some(WorkspaceTab::TableData { .. })
+            )
         {
             self.handle_grid_filter_key(key, mods, event.keystroke.key_char.as_deref(), cx);
             return;
         }
 
         if self.editor_focused
-            && matches!(self.state.active_tab_ref(), Some(WorkspaceTab::SqlEditor { .. }))
+            && matches!(
+                self.state.active_tab_ref(),
+                Some(WorkspaceTab::SqlEditor { .. })
+            )
         {
             self.handle_editor_key(key, mods, event.keystroke.key_char.as_deref(), cx);
             return;
         }
 
-        if matches!(self.state.active_tab_ref(), Some(WorkspaceTab::TableData { .. })) {
+        if matches!(
+            self.state.active_tab_ref(),
+            Some(WorkspaceTab::TableData { .. })
+        ) {
             self.handle_grid_nav_key(key, mods, cx);
         }
     }
 
-    fn handle_grid_nav_key(
-        &mut self,
-        key: &str,
-        mods: &gpui::Modifiers,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_grid_nav_key(&mut self, key: &str, mods: &gpui::Modifiers, cx: &mut Context<Self>) {
         if mods.control || mods.alt || mods.platform {
             return;
         }
@@ -1651,7 +1714,9 @@ impl RootView {
             }
             "enter" | "f2" => {
                 let row = Self::effective_row(res, pending, cur_row);
-                let val = row.get(visible_cols[cur_col_pos]).unwrap_or(&CellValue::Null);
+                let val = row
+                    .get(visible_cols[cur_col_pos])
+                    .unwrap_or(&CellValue::Null);
                 *selected_cell = Some((cur_row, visible_cols[cur_col_pos]));
                 self.cell_edit = Some(InlineEditState::from_cell(
                     cur_row,
@@ -1729,8 +1794,10 @@ impl RootView {
             && !ch.chars().any(|c| c.is_control())
         {
             if let Some(dialog) = self.connection_dialog.as_mut() {
-                if matches!(dialog.active_field, ConnectionField::Port | ConnectionField::Timeout)
-                    && !ch.chars().all(|c| c.is_ascii_digit())
+                if matches!(
+                    dialog.active_field,
+                    ConnectionField::Port | ConnectionField::Timeout
+                ) && !ch.chars().all(|c| c.is_ascii_digit())
                 {
                     return;
                 }
@@ -1999,6 +2066,12 @@ impl RootView {
             PaletteCommand::OpenCommandPalette => {
                 self.command_palette_open = true;
             }
+            PaletteCommand::OpenPreferences => {
+                self.state.open_preferences_tab();
+                self.editor_focused = false;
+                self.filter_focused = false;
+                self.prefs_ui.editing_field = None;
+            }
             PaletteCommand::NewConnection => {
                 self.open_new_connection_dialog(cx);
                 return;
@@ -2027,6 +2100,7 @@ impl RootView {
                 self.state.open_sql_tab();
                 self.editor_focused = true;
                 self.filter_focused = false;
+                self.persist_session();
             }
             PaletteCommand::ExplainCurrentSql => {
                 self.run_explain_for_active_sql(false, cx);
@@ -2118,6 +2192,7 @@ impl RootView {
                 let active = self.state.active_tab;
                 self.state.close_tab(active);
                 self.autocomplete_items.clear();
+                self.persist_session();
             }
             PaletteCommand::RunCurrentStatement => {
                 self.run_sql(false, cx);
@@ -2167,25 +2242,10 @@ impl RootView {
                 self.state.clear_logs();
             }
             PaletteCommand::Quit => {
+                self.persist_session();
                 cx.quit();
             }
         }
-        cx.notify();
-    }
-
-    fn notify_future_feature(
-        &mut self,
-        phase: &'static str,
-        name: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_menu = None;
-        self.state.push_log(
-            LogLevel::Warning,
-            "roadmap",
-            format!("Recurso '{name}' planejado para a {phase} (ainda não implementado)."),
-        );
-        self.state.select_bottom_tab(BottomPanelTab::Logs);
         cx.notify();
     }
 
@@ -2523,9 +2583,7 @@ impl RootView {
         let kind_icon = Self::node_icon(node.kind);
         let can_open_data = matches!(
             node.kind,
-            MetadataNodeKind::Table
-                | MetadataNodeKind::View
-                | MetadataNodeKind::MaterializedView
+            MetadataNodeKind::Table | MetadataNodeKind::View | MetadataNodeKind::MaterializedView
         ) && node.database.is_some()
             && node.schema.is_some();
         let open_db = node.database.clone().unwrap_or_default();
@@ -2892,13 +2950,10 @@ impl RootView {
                 },
             ],
             MenuKind::Ajuda => vec![MenuEntry {
-                label: "Preferências [Fase 7]",
-                shortcut: "",
+                label: "Preferências",
+                shortcut: "Ctrl+,",
                 icon_name: IconName::Settings,
-                kind: MenuEntryAction::FutureFeature {
-                    phase: "Fase 7",
-                    name: "Tela completa de Preferências",
-                },
+                kind: MenuEntryAction::Command(PaletteCommand::OpenPreferences),
             }],
         }
     }
@@ -2959,7 +3014,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(palette.text_secondary)
-                            .child("RustDBeaver · Fase 3"),
+                            .child("RustDBeaver"),
                     ),
             )
     }
@@ -3407,14 +3462,13 @@ impl RootView {
                                         .gap_2()
                                         .child(icon(IconName::Filter, 13.0, palette.primary))
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(palette.text_primary)
-                                                .child(if self.state.connections.is_empty() {
+                                            div().text_xs().text_color(palette.text_primary).child(
+                                                if self.state.connections.is_empty() {
                                                     "Nenhuma conexão salva"
                                                 } else {
                                                     "Nenhum resultado para o filtro"
-                                                }),
+                                                },
+                                            ),
                                         ),
                                 )
                                 .when(self.state.connections.is_empty(), |b| {
@@ -3640,9 +3694,11 @@ impl RootView {
                                         .border_color(palette.border)
                                         .flex()
                                         .flex_col()
-                                        .children(roots.iter().map(|n| {
-                                            self.render_metadata_node(n, 0, palette, cx)
-                                        })),
+                                        .children(
+                                            roots.iter().map(|n| {
+                                                self.render_metadata_node(n, 0, palette, cx)
+                                            }),
+                                        ),
                                 )
                             })
                     })),
@@ -3685,95 +3741,92 @@ impl RootView {
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .children(self.state.tabs.iter().enumerate().map(|(idx, tab)| {
-                        let is_active = idx == self.state.active_tab;
-                        let title = match tab {
-                            WorkspaceTab::SqlEditor { title, dirty: true, .. } => {
-                                format!("{title} *")
-                            }
-                            WorkspaceTab::TableData { title, pending, .. }
-                                if !pending.is_empty() =>
-                            {
-                                format!("{title} *")
-                            }
-                            other => other.title().to_string(),
-                        };
-                        let tab_icon = match tab {
-                            WorkspaceTab::Welcome => IconName::Database,
-                            WorkspaceTab::SqlEditor { .. } => IconName::FileCode,
-                            WorkspaceTab::TableData { .. } => IconName::Table,
-                            WorkspaceTab::TableStructure { .. } => IconName::Edit,
-                            WorkspaceTab::ExecutionPlan { .. } => IconName::Flashlight,
-                            WorkspaceTab::Monitoring { .. } => IconName::TerminalBox,
-                            WorkspaceTab::ErDiagram { .. } => IconName::LayoutLeft,
-                            WorkspaceTab::DataTransfer { .. } => IconName::Refresh,
-                            WorkspaceTab::UserManager { .. } => IconName::User,
-                        };
-                        div()
-                            .id(SharedString::from(format!("ws-tab-{idx}")))
-                            .h_full()
-                            .px_3()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .border_r_1()
-                            .border_color(palette.border)
-                            .when(is_active, |s| {
-                                s.bg(palette.background)
-                                    .border_t_2()
-                                    .border_color(palette.primary)
-                            })
-                            .when(!is_active, |s| s.hover(|h| h.bg(palette.surface_elevated)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.select_tab(idx);
-                                this.editor_focused = matches!(
-                                    this.state.active_tab_ref(),
-                                    Some(WorkspaceTab::SqlEditor { .. })
-                                );
-                                this.autocomplete_items.clear();
-                                cx.notify();
-                            }))
-                            .child(icon(
-                                tab_icon,
-                                13.0,
-                                if is_active {
-                                    palette.primary
+            .child(div().flex().items_center().h_full().children(
+                self.state.tabs.iter().enumerate().map(|(idx, tab)| {
+                    let is_active = idx == self.state.active_tab;
+                    let title = match tab {
+                        WorkspaceTab::SqlEditor {
+                            title, dirty: true, ..
+                        } => {
+                            format!("{title} *")
+                        }
+                        WorkspaceTab::TableData { title, pending, .. } if !pending.is_empty() => {
+                            format!("{title} *")
+                        }
+                        other => other.title().to_string(),
+                    };
+                    let tab_icon = match tab {
+                        WorkspaceTab::Welcome => IconName::Database,
+                        WorkspaceTab::SqlEditor { .. } => IconName::FileCode,
+                        WorkspaceTab::TableData { .. } => IconName::Table,
+                        WorkspaceTab::TableStructure { .. } => IconName::Edit,
+                        WorkspaceTab::ExecutionPlan { .. } => IconName::Flashlight,
+                        WorkspaceTab::Monitoring { .. } => IconName::TerminalBox,
+                        WorkspaceTab::ErDiagram { .. } => IconName::LayoutLeft,
+                        WorkspaceTab::DataTransfer { .. } => IconName::Refresh,
+                        WorkspaceTab::UserManager { .. } => IconName::User,
+                        WorkspaceTab::Preferences => IconName::Settings,
+                    };
+                    div()
+                        .id(SharedString::from(format!("ws-tab-{idx}")))
+                        .h_full()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .border_r_1()
+                        .border_color(palette.border)
+                        .when(is_active, |s| {
+                            s.bg(palette.background)
+                                .border_t_2()
+                                .border_color(palette.primary)
+                        })
+                        .when(!is_active, |s| s.hover(|h| h.bg(palette.surface_elevated)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.select_tab(idx);
+                            this.editor_focused = matches!(
+                                this.state.active_tab_ref(),
+                                Some(WorkspaceTab::SqlEditor { .. })
+                            );
+                            this.autocomplete_items.clear();
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            tab_icon,
+                            13.0,
+                            if is_active {
+                                palette.primary
+                            } else {
+                                palette.text_secondary
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if is_active {
+                                    palette.text_primary
                                 } else {
                                     palette.text_secondary
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if is_active {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("ws-tab-close-{idx}")))
-                                    .p(px(2.0))
-                                    .rounded(px(3.0))
-                                    .hover(|h| h.bg(palette.surface_elevated))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.state.close_tab(idx);
-                                        this.autocomplete_items.clear();
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Close, 12.0, palette.text_secondary)),
-                            )
-                    })),
-            )
+                                })
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ws-tab-close-{idx}")))
+                                .p(px(2.0))
+                                .rounded(px(3.0))
+                                .hover(|h| h.bg(palette.surface_elevated))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.state.close_tab(idx);
+                                    this.autocomplete_items.clear();
+                                    cx.notify();
+                                }))
+                                .child(icon(IconName::Close, 12.0, palette.text_secondary)),
+                        )
+                }),
+            ))
             .child(
                 div()
                     .id("ws-tab-add")
@@ -3820,18 +3873,21 @@ impl RootView {
             Some(WorkspaceTab::ExecutionPlan { .. }) => self
                 .render_execution_plan_tab(palette, cx)
                 .into_any_element(),
-            Some(WorkspaceTab::Monitoring { .. }) => self
-                .render_monitoring_tab(palette, cx)
-                .into_any_element(),
+            Some(WorkspaceTab::Monitoring { .. }) => {
+                self.render_monitoring_tab(palette, cx).into_any_element()
+            }
             Some(WorkspaceTab::ErDiagram { .. }) => {
                 self.render_erd_tab(palette, cx).into_any_element()
             }
             Some(WorkspaceTab::DataTransfer { .. }) => self
                 .render_data_transfer_tab(palette, cx)
                 .into_any_element(),
-            Some(WorkspaceTab::UserManager { .. }) => self
-                .render_user_manager_tab(palette, cx)
-                .into_any_element(),
+            Some(WorkspaceTab::UserManager { .. }) => {
+                self.render_user_manager_tab(palette, cx).into_any_element()
+            }
+            Some(WorkspaceTab::Preferences) => {
+                self.render_preferences_tab(palette, cx).into_any_element()
+            }
             _ => self.render_welcome_content(palette, cx).into_any_element(),
         }
     }
@@ -3930,7 +3986,8 @@ impl RootView {
                     range
                         .map(|r_idx| {
                             let is_inserted = r_idx >= res_clone.rows.len();
-                            let is_deleted = !is_inserted && pending_clone.deleted_rows.contains(&r_idx);
+                            let is_deleted =
+                                !is_inserted && pending_clone.deleted_rows.contains(&r_idx);
                             let row = Self::effective_row(&res_clone, &pending_clone, r_idx);
                             let bg = if is_deleted {
                                 palette_copy.background
@@ -3986,9 +4043,7 @@ impl RootView {
                                         .px_2()
                                         .border_r_1()
                                         .border_color(palette_copy.border)
-                                        .when(is_sel, |s| {
-                                            s.bg(palette_copy.primary_tint(0.22))
-                                        })
+                                        .when(is_sel, |s| s.bg(palette_copy.primary_tint(0.22)))
                                         .when(!is_sel && is_edited, |s| {
                                             s.bg(palette_copy.primary_tint(0.12))
                                         })
@@ -5151,18 +5206,20 @@ impl RootView {
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .w(px(32.0))
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(if is_current_line {
-                                        palette.primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .child(format!("{:>3}", line_idx + 1)),
-                            )
+                            .when(self.state.settings.editor.show_line_numbers, |s| {
+                                s.child(
+                                    div()
+                                        .w(px(32.0))
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(if is_current_line {
+                                            palette.primary
+                                        } else {
+                                            palette.text_secondary
+                                        })
+                                        .child(format!("{:>3}", line_idx + 1)),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -5339,81 +5396,75 @@ impl RootView {
                                     .text_color(palette.text_primary)
                                     .child("RustDBeaver — SQL Editor & Query Manager (Fase 3)"),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(format!(
-                                        "{} conexão(ões) · {} ativa(s) · {} consulta(s) no histórico",
-                                        self.state.connections.len(),
-                                        self.state.connected_ids.len(),
-                                        self.state.query_history.len(),
-                                    )),
-                            ),
+                            .child(div().text_xs().text_color(palette.text_secondary).child(
+                                format!(
+                                    "{} conexão(ões) · {} ativa(s) · {} consulta(s) no histórico",
+                                    self.state.connections.len(),
+                                    self.state.connected_ids.len(),
+                                    self.state.query_history.len(),
+                                ),
+                            )),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .p_4()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.surface)
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.primary)
-                                    .child("AÇÕES RÁPIDAS"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("welcome-new-conn")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(5.0))
-                                            .bg(palette.primary)
-                                            .hover(|h| h.bg(palette.primary_hover))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .text_color(palette.text_on_primary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_new_connection_dialog(cx);
-                                            }))
-                                            .child("Nova Conexão PostgreSQL"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("welcome-new-sql")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(5.0))
-                                            .border_1()
-                                            .border_color(palette.border)
-                                            .bg(palette.surface_elevated)
-                                            .hover(|h| h.border_color(palette.primary))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .text_color(palette.text_primary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.execute_command(PaletteCommand::NewSqlTab, cx);
-                                            }))
-                                            .child("Abrir Editor SQL"),
-                                    ),
-                            ),
-                    ),
+                div().flex().gap_3().child(
+                    div()
+                        .flex_1()
+                        .p_4()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.surface)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.primary)
+                                .child("AÇÕES RÁPIDAS"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("welcome-new-conn")
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(5.0))
+                                        .bg(palette.primary)
+                                        .hover(|h| h.bg(palette.primary_hover))
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(palette.text_on_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_new_connection_dialog(cx);
+                                        }))
+                                        .child("Nova Conexão PostgreSQL"),
+                                )
+                                .child(
+                                    div()
+                                        .id("welcome-new-sql")
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .bg(palette.surface_elevated)
+                                        .hover(|h| h.border_color(palette.primary))
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(palette.text_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.execute_command(PaletteCommand::NewSqlTab, cx);
+                                        }))
+                                        .child("Abrir Editor SQL"),
+                                ),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -5922,8 +5973,12 @@ impl RootView {
                                         |(idx, entry)| {
                                             let sql_copy = entry.sql.clone();
                                             let conn_id = entry.connection_id;
-                                            let preview: String =
-                                                entry.sql.replace('\n', " ").chars().take(90).collect();
+                                            let preview: String = entry
+                                                .sql
+                                                .replace('\n', " ")
+                                                .chars()
+                                                .take(90)
+                                                .collect();
                                             div()
                                                 .flex()
                                                 .items_center()
@@ -5956,7 +6011,9 @@ impl RootView {
                                                         .child(
                                                             div()
                                                                 .text_color(palette.primary)
-                                                                .child(entry.connection_name.clone()),
+                                                                .child(
+                                                                    entry.connection_name.clone(),
+                                                                ),
                                                         )
                                                         .child(
                                                             div()
@@ -5988,15 +6045,18 @@ impl RootView {
                                                         .hover(|h| h.border_color(palette.primary))
                                                         .text_xs()
                                                         .text_color(palette.text_primary)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.state.open_sql_tab_with_content(
-                                                                "Histórico.sql".into(),
-                                                                sql_copy.clone(),
-                                                                conn_id,
-                                                            );
-                                                            this.editor_focused = true;
-                                                            cx.notify();
-                                                        }))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.state
+                                                                    .open_sql_tab_with_content(
+                                                                        "Histórico.sql".into(),
+                                                                        sql_copy.clone(),
+                                                                        conn_id,
+                                                                    );
+                                                                this.editor_focused = true;
+                                                                cx.notify();
+                                                            },
+                                                        ))
                                                         .child("Abrir"),
                                                 )
                                         },
@@ -6024,11 +6084,7 @@ impl RootView {
                                             .text_color(palette.text_secondary)
                                             .child(format!("#{}", entry.sequence)),
                                     )
-                                    .child(
-                                        div()
-                                            .text_color(level_color)
-                                            .child(entry.level.label()),
-                                    )
+                                    .child(div().text_color(level_color).child(entry.level.label()))
                                     .child(
                                         div()
                                             .text_color(palette.primary)
@@ -6045,7 +6101,11 @@ impl RootView {
             )
     }
 
-    fn render_status_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active_title = self
             .state
             .active_tab_ref()
@@ -6069,14 +6129,10 @@ impl RootView {
                     .items_center()
                     .gap_3()
                     .child(div().text_color(palette.text_primary).child(active_title))
-                    .child(
-                        div()
-                            .text_color(palette.text_secondary)
-                            .child(format!(
-                                "{} conexão(ões) ativa(s)",
-                                self.state.connected_ids.len()
-                            )),
-                    )
+                    .child(div().text_color(palette.text_secondary).child(format!(
+                        "{} conexão(ões) ativa(s)",
+                        self.state.connected_ids.len()
+                    )))
                     .child(
                         div()
                             .text_color(palette.text_secondary)
@@ -6142,7 +6198,6 @@ impl RootView {
                     .gap_1()
                     .children(entries.into_iter().enumerate().map(|(idx, entry)| {
                         let action = entry.kind;
-                        let is_future = matches!(action, MenuEntryAction::FutureFeature { .. });
                         div()
                             .id(SharedString::from(format!("menu-item-{idx}")))
                             .px_2()
@@ -6157,9 +6212,6 @@ impl RootView {
                                 cx.stop_propagation();
                                 match action {
                                     MenuEntryAction::Command(cmd) => this.execute_command(cmd, cx),
-                                    MenuEntryAction::FutureFeature { phase, name } => {
-                                        this.notify_future_feature(phase, name, cx)
-                                    }
                                 }
                             }))
                             .child(
@@ -6167,23 +6219,11 @@ impl RootView {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(icon(
-                                        entry.icon_name,
-                                        14.0,
-                                        if is_future {
-                                            palette.text_secondary
-                                        } else {
-                                            palette.primary
-                                        },
-                                    ))
+                                    .child(icon(entry.icon_name, 14.0, palette.primary))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(if is_future {
-                                                palette.text_secondary
-                                            } else {
-                                                palette.text_primary
-                                            })
+                                            .text_color(palette.text_primary)
                                             .child(entry.label),
                                     ),
                             )
@@ -6211,7 +6251,12 @@ impl RootView {
                 IconName::Plug,
                 PaletteCommand::NewConnection,
             ),
-            ("Nova aba SQL", "Ctrl+T", IconName::FileCode, PaletteCommand::NewSqlTab),
+            (
+                "Nova aba SQL",
+                "Ctrl+T",
+                IconName::FileCode,
+                PaletteCommand::NewSqlTab,
+            ),
             (
                 "Executar Instrução SQL",
                 "Ctrl+Enter",
@@ -6303,6 +6348,12 @@ impl RootView {
                 PaletteCommand::ShowHistory,
             ),
             (
+                "Preferências e Atalhos",
+                "Ctrl+,",
+                IconName::Settings,
+                PaletteCommand::OpenPreferences,
+            ),
+            (
                 "Mostrar aba Logs",
                 "",
                 IconName::TerminalBox,
@@ -6375,12 +6426,8 @@ impl RootView {
                             ),
                     )
                     .child(
-                        div()
-                            .p_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(commands.iter().enumerate().map(
+                        div().p_2().flex().flex_col().gap_1().children(
+                            commands.iter().enumerate().map(
                                 |(idx, (label, shortcut, ico, cmd))| {
                                     let cmd = *cmd;
                                     div()
@@ -6423,7 +6470,8 @@ impl RootView {
                                             )
                                         })
                                 },
-                            )),
+                            ),
+                        ),
                     ),
             )
     }
@@ -6590,8 +6638,7 @@ impl RootView {
         let loading = *loading;
         let draft_clone = draft.clone();
         let ddl_preview_lines: Vec<String> = if draft.is_new {
-            generate_create_table_ddl(draft)
-                .unwrap_or_else(|e| vec![format!("-- {e}")])
+            generate_create_table_ddl(draft).unwrap_or_else(|e| vec![format!("-- {e}")])
         } else if let Some(orig) = original {
             generate_alter_table_ddl(orig, draft)
                 .map(|(stmts, _)| {
@@ -6639,11 +6686,13 @@ impl RootView {
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .border_1()
-                                    .border_color(if focused == Some(StructureFormField::TableName) {
-                                        palette.primary
-                                    } else {
-                                        palette.border
-                                    })
+                                    .border_color(
+                                        if focused == Some(StructureFormField::TableName) {
+                                            palette.primary
+                                        } else {
+                                            palette.border
+                                        },
+                                    )
                                     .bg(palette.background)
                                     .cursor_text()
                                     .text_xs()
@@ -6667,37 +6716,48 @@ impl RootView {
                                         }
                                     )),
                             )
-                            .children([
-                                (StructureSubTab::Columns, "Colunas"),
-                                (StructureSubTab::IndexesAndConstraints, "Índices & Constraints"),
-                                (StructureSubTab::DdlPreview, "SQL DDL"),
-                            ].into_iter().map(|(st, lbl)| {
-                                let active = sub_tab == st;
-                                div()
-                                    .id(SharedString::from(format!("ddl-sub-{lbl}")))
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .border_1()
-                                    .border_color(if active { palette.primary } else { palette.border })
-                                    .bg(if active {
-                                        palette.primary_tint(0.16).into()
-                                    } else {
-                                        palette.surface_elevated
-                                    })
-                                    .text_xs()
-                                    .text_color(if active {
-                                        palette.primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.structure_form.active_sub_tab = st;
-                                        cx.notify();
-                                    }))
-                                    .child(lbl)
-                            })),
+                            .children(
+                                [
+                                    (StructureSubTab::Columns, "Colunas"),
+                                    (
+                                        StructureSubTab::IndexesAndConstraints,
+                                        "Índices & Constraints",
+                                    ),
+                                    (StructureSubTab::DdlPreview, "SQL DDL"),
+                                ]
+                                .into_iter()
+                                .map(|(st, lbl)| {
+                                    let active = sub_tab == st;
+                                    div()
+                                        .id(SharedString::from(format!("ddl-sub-{lbl}")))
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(if active {
+                                            palette.primary
+                                        } else {
+                                            palette.border
+                                        })
+                                        .bg(if active {
+                                            palette.primary_tint(0.16).into()
+                                        } else {
+                                            palette.surface_elevated
+                                        })
+                                        .text_xs()
+                                        .text_color(if active {
+                                            palette.primary
+                                        } else {
+                                            palette.text_secondary
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.structure_form.active_sub_tab = st;
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }),
+                            ),
                     )
                     .child(
                         div()
@@ -6774,7 +6834,11 @@ impl RootView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.apply_structure_ddl(cx);
                                     }))
-                                    .child(if loading { "Carregando..." } else { "Aplicar DDL" }),
+                                    .child(if loading {
+                                        "Carregando..."
+                                    } else {
+                                        "Aplicar DDL"
+                                    }),
                             ),
                     ),
             )
@@ -6829,9 +6893,7 @@ impl RootView {
                                             })
                                             .when(col.primary_key, |s| {
                                                 s.child(
-                                                    div()
-                                                        .text_color(palette.warning)
-                                                        .child("PK"),
+                                                    div().text_color(palette.warning).child("PK"),
                                                 )
                                             })
                                             .when(col.not_null, |s| {
@@ -6849,7 +6911,9 @@ impl RootView {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .id(SharedString::from(format!("ddl-nn-{c_idx}")))
+                                                    .id(SharedString::from(format!(
+                                                        "ddl-nn-{c_idx}"
+                                                    )))
                                                     .cursor_pointer()
                                                     .text_color(palette.text_secondary)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -6857,7 +6921,8 @@ impl RootView {
                                                             draft,
                                                             ..
                                                         }) = this.state.tabs.get_mut(tab_idx)
-                                                            && let Some(c) = draft.columns.get_mut(c_idx)
+                                                            && let Some(c) =
+                                                                draft.columns.get_mut(c_idx)
                                                         {
                                                             c.not_null = !c.not_null;
                                                         }
@@ -6867,7 +6932,9 @@ impl RootView {
                                             )
                                             .child(
                                                 div()
-                                                    .id(SharedString::from(format!("ddl-rmc-{c_idx}")))
+                                                    .id(SharedString::from(format!(
+                                                        "ddl-rmc-{c_idx}"
+                                                    )))
                                                     .cursor_pointer()
                                                     .text_color(palette.error)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -6898,57 +6965,71 @@ impl RootView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_2()
-                                    .children([
-                                        (
-                                            StructureFormField::NewColName,
-                                            self.structure_form.new_col_name.clone(),
-                                            "nome_coluna",
+                                    .children(
+                                        [
+                                            (
+                                                StructureFormField::NewColName,
+                                                self.structure_form.new_col_name.clone(),
+                                                "nome_coluna",
+                                            ),
+                                            (
+                                                StructureFormField::NewColType,
+                                                self.structure_form.new_col_type.clone(),
+                                                "tipo",
+                                            ),
+                                            (
+                                                StructureFormField::NewColDefault,
+                                                self.structure_form.new_col_default.clone(),
+                                                "default (opcional)",
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(field, val, placeholder)| {
+                                                let is_f = focused == Some(field);
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "ddl-f-{}",
+                                                        field.label()
+                                                    )))
+                                                    .w(px(160.0))
+                                                    .h(px(26.0))
+                                                    .px_2()
+                                                    .rounded(px(4.0))
+                                                    .border_1()
+                                                    .border_color(if is_f {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.border
+                                                    })
+                                                    .bg(palette.background)
+                                                    .cursor_text()
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_xs()
+                                                    .text_color(if val.is_empty() {
+                                                        palette.text_secondary
+                                                    } else {
+                                                        palette.text_primary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.structure_form.focused_field =
+                                                            Some(field);
+                                                        this.editor_focused = false;
+                                                        this.filter_focused = false;
+                                                        this.grid_filter_focused = false;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if val.is_empty() && !is_f {
+                                                        placeholder.to_string()
+                                                    } else if is_f {
+                                                        format!("{val}|")
+                                                    } else {
+                                                        val
+                                                    })
+                                            },
                                         ),
-                                        (
-                                            StructureFormField::NewColType,
-                                            self.structure_form.new_col_type.clone(),
-                                            "tipo",
-                                        ),
-                                        (
-                                            StructureFormField::NewColDefault,
-                                            self.structure_form.new_col_default.clone(),
-                                            "default (opcional)",
-                                        ),
-                                    ].into_iter().map(|(field, val, placeholder)| {
-                                        let is_f = focused == Some(field);
-                                        div()
-                                            .id(SharedString::from(format!("ddl-f-{}", field.label())))
-                                            .w(px(160.0))
-                                            .h(px(26.0))
-                                            .px_2()
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(if is_f { palette.primary } else { palette.border })
-                                            .bg(palette.background)
-                                            .cursor_text()
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .text_color(if val.is_empty() {
-                                                palette.text_secondary
-                                            } else {
-                                                palette.text_primary
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.structure_form.focused_field = Some(field);
-                                                this.editor_focused = false;
-                                                this.filter_focused = false;
-                                                this.grid_filter_focused = false;
-                                                cx.notify();
-                                            }))
-                                            .child(if val.is_empty() && !is_f {
-                                                placeholder.to_string()
-                                            } else if is_f {
-                                                format!("{val}|")
-                                            } else {
-                                                val
-                                            })
-                                    }))
+                                    )
                                     .child(
                                         div()
                                             .id("ddl-new-col-nn")
@@ -7004,15 +7085,33 @@ impl RootView {
                                             .text_xs()
                                             .text_color(palette.text_on_primary)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let name = this.structure_form.new_col_name.trim().to_string();
-                                                let ty = this.structure_form.new_col_type.trim().to_string();
+                                                let name = this
+                                                    .structure_form
+                                                    .new_col_name
+                                                    .trim()
+                                                    .to_string();
+                                                let ty = this
+                                                    .structure_form
+                                                    .new_col_type
+                                                    .trim()
+                                                    .to_string();
                                                 if name.is_empty() || ty.is_empty() {
                                                     return;
                                                 }
-                                                let default_expr = if this.structure_form.new_col_default.trim().is_empty() {
+                                                let default_expr = if this
+                                                    .structure_form
+                                                    .new_col_default
+                                                    .trim()
+                                                    .is_empty()
+                                                {
                                                     None
                                                 } else {
-                                                    Some(this.structure_form.new_col_default.trim().to_string())
+                                                    Some(
+                                                        this.structure_form
+                                                            .new_col_default
+                                                            .trim()
+                                                            .to_string(),
+                                                    )
                                                 };
                                                 let col = ColumnSpec {
                                                     name,
@@ -7021,8 +7120,10 @@ impl RootView {
                                                     default_expr,
                                                     primary_key: this.structure_form.new_col_pk,
                                                 };
-                                                if let Some(WorkspaceTab::TableStructure { draft, .. }) =
-                                                    this.state.tabs.get_mut(tab_idx)
+                                                if let Some(WorkspaceTab::TableStructure {
+                                                    draft,
+                                                    ..
+                                                }) = this.state.tabs.get_mut(tab_idx)
                                                 {
                                                     draft.columns.push(col);
                                                 }
@@ -7040,12 +7141,7 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.primary)
-                                    .child("ÍNDICES"),
-                            )
+                            .child(div().text_xs().text_color(palette.primary).child("ÍNDICES"))
                             .children(draft_clone.indexes.iter().enumerate().map(|(idx_i, idx)| {
                                 div()
                                     .px_3()
@@ -7089,49 +7185,63 @@ impl RootView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_2()
-                                    .children([
-                                        (
-                                            StructureFormField::NewIdxName,
-                                            self.structure_form.new_idx_name.clone(),
-                                            "idx_nome",
+                                    .children(
+                                        [
+                                            (
+                                                StructureFormField::NewIdxName,
+                                                self.structure_form.new_idx_name.clone(),
+                                                "idx_nome",
+                                            ),
+                                            (
+                                                StructureFormField::NewIdxColumns,
+                                                self.structure_form.new_idx_columns.clone(),
+                                                "col1, col2",
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(field, val, placeholder)| {
+                                                let is_f = focused == Some(field);
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "ddl-idx-f-{}",
+                                                        field.label()
+                                                    )))
+                                                    .w(px(180.0))
+                                                    .h(px(26.0))
+                                                    .px_2()
+                                                    .rounded(px(4.0))
+                                                    .border_1()
+                                                    .border_color(if is_f {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.border
+                                                    })
+                                                    .bg(palette.background)
+                                                    .cursor_text()
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_xs()
+                                                    .text_color(if val.is_empty() {
+                                                        palette.text_secondary
+                                                    } else {
+                                                        palette.text_primary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.structure_form.focused_field =
+                                                            Some(field);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if val.is_empty() && !is_f {
+                                                        placeholder.to_string()
+                                                    } else if is_f {
+                                                        format!("{val}|")
+                                                    } else {
+                                                        val
+                                                    })
+                                            },
                                         ),
-                                        (
-                                            StructureFormField::NewIdxColumns,
-                                            self.structure_form.new_idx_columns.clone(),
-                                            "col1, col2",
-                                        ),
-                                    ].into_iter().map(|(field, val, placeholder)| {
-                                        let is_f = focused == Some(field);
-                                        div()
-                                            .id(SharedString::from(format!("ddl-idx-f-{}", field.label())))
-                                            .w(px(180.0))
-                                            .h(px(26.0))
-                                            .px_2()
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(if is_f { palette.primary } else { palette.border })
-                                            .bg(palette.background)
-                                            .cursor_text()
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .text_color(if val.is_empty() {
-                                                palette.text_secondary
-                                            } else {
-                                                palette.text_primary
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.structure_form.focused_field = Some(field);
-                                                cx.notify();
-                                            }))
-                                            .child(if val.is_empty() && !is_f {
-                                                placeholder.to_string()
-                                            } else if is_f {
-                                                format!("{val}|")
-                                            } else {
-                                                val
-                                            })
-                                    }))
+                                    )
                                     .child(
                                         div()
                                             .id("ddl-idx-uniq")
@@ -7164,7 +7274,11 @@ impl RootView {
                                             .text_xs()
                                             .text_color(palette.text_on_primary)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let name = this.structure_form.new_idx_name.trim().to_string();
+                                                let name = this
+                                                    .structure_form
+                                                    .new_idx_name
+                                                    .trim()
+                                                    .to_string();
                                                 let cols: Vec<String> = this
                                                     .structure_form
                                                     .new_idx_columns
@@ -7175,8 +7289,10 @@ impl RootView {
                                                 if name.is_empty() || cols.is_empty() {
                                                     return;
                                                 }
-                                                if let Some(WorkspaceTab::TableStructure { draft, .. }) =
-                                                    this.state.tabs.get_mut(tab_idx)
+                                                if let Some(WorkspaceTab::TableStructure {
+                                                    draft,
+                                                    ..
+                                                }) = this.state.tabs.get_mut(tab_idx)
                                                 {
                                                     draft.indexes.push(IndexSpec {
                                                         name,
@@ -7205,7 +7321,11 @@ impl RootView {
                                     .text_color(palette.text_secondary)
                                     .child(format!(
                                         "{}: ({}) -> {}.{}({})",
-                                        fk.name, fk.column, fk.ref_schema, fk.ref_table, fk.ref_column
+                                        fk.name,
+                                        fk.column,
+                                        fk.ref_schema,
+                                        fk.ref_table,
+                                        fk.ref_column
                                     ))
                             }))
                             .child(
@@ -7231,20 +7351,27 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .children(ddl_preview_lines.into_iter().flat_map(|stmt| {
-                                let formatted = format!("{stmt};");
-                                formatted.lines().map(ToOwned::to_owned).collect::<Vec<_>>()
-                            }).map(|line| {
-                                div().flex().items_center().text_xs().children(
-                                    tokenize_line(&line, SqlDialect::PostgreSql)
-                                        .into_iter()
-                                        .map(|tok| {
-                                            div()
-                                                .text_color(Self::token_color(tok.kind, palette))
-                                                .child(tok.text)
-                                        }),
-                                )
-                            }))
+                            .children(
+                                ddl_preview_lines
+                                    .into_iter()
+                                    .flat_map(|stmt| {
+                                        let formatted = format!("{stmt};");
+                                        formatted.lines().map(ToOwned::to_owned).collect::<Vec<_>>()
+                                    })
+                                    .map(|line| {
+                                        div().flex().items_center().text_xs().children(
+                                            tokenize_line(&line, SqlDialect::PostgreSql)
+                                                .into_iter()
+                                                .map(|tok| {
+                                                    div()
+                                                        .text_color(Self::token_color(
+                                                            tok.kind, palette,
+                                                        ))
+                                                        .child(tok.text)
+                                                }),
+                                        )
+                                    }),
+                            )
                             .into_any_element(),
                     }),
             )
@@ -7309,16 +7436,13 @@ impl RootView {
                                     .items_center()
                                     .gap_2()
                                     .child(icon(IconName::Database, 16.0, palette.primary))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(palette.text_primary)
-                                            .child(if is_editing {
-                                                "Editar Conexão PostgreSQL"
-                                            } else {
-                                                "Nova Conexão PostgreSQL"
-                                            }),
-                                    ),
+                                    .child(div().text_sm().text_color(palette.text_primary).child(
+                                        if is_editing {
+                                            "Editar Conexão PostgreSQL"
+                                        } else {
+                                            "Nova Conexão PostgreSQL"
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -7356,10 +7480,7 @@ impl RootView {
                                     )
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!(
-                                                "cf-{}",
-                                                field.label()
-                                            )))
+                                            .id(SharedString::from(format!("cf-{}", field.label())))
                                             .flex_1()
                                             .h(px(30.0))
                                             .px_2()
@@ -7411,49 +7532,46 @@ impl RootView {
                                             ))
                                             .child("SSL/TLS"),
                                     )
-                                    .child(
-                                        div().flex().flex_wrap().gap_1().children(
-                                            SslMode::ALL.iter().copied().map(|mode| {
-                                                let selected = mode == ssl_mode;
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "ssl-{}",
-                                                        mode.label()
-                                                    )))
-                                                    .px_2()
-                                                    .py(px(3.0))
-                                                    .rounded(px(4.0))
-                                                    .border_1()
-                                                    .border_color(if selected {
-                                                        palette.primary
-                                                    } else {
-                                                        palette.border
-                                                    })
-                                                    .bg(if selected {
-                                                        palette.primary_tint(0.18).into()
-                                                    } else {
-                                                        palette.background
-                                                    })
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .text_color(if selected {
-                                                        palette.primary
-                                                    } else {
-                                                        palette.text_secondary
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Some(d) =
-                                                            this.connection_dialog.as_mut()
-                                                        {
-                                                            d.ssl_mode = mode;
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .child(mode.label())
-                                            }),
-                                        ),
-                                    ),
+                                    .child(div().flex().flex_wrap().gap_1().children(
+                                        SslMode::ALL.iter().copied().map(|mode| {
+                                            let selected = mode == ssl_mode;
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ssl-{}",
+                                                    mode.label()
+                                                )))
+                                                .px_2()
+                                                .py(px(3.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(if selected {
+                                                    palette.primary
+                                                } else {
+                                                    palette.border
+                                                })
+                                                .bg(if selected {
+                                                    palette.primary_tint(0.18).into()
+                                                } else {
+                                                    palette.background
+                                                })
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .text_color(if selected {
+                                                    palette.primary
+                                                } else {
+                                                    palette.text_secondary
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(d) = this.connection_dialog.as_mut()
+                                                    {
+                                                        d.ssl_mode = mode;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(mode.label())
+                                        }),
+                                    )),
                             )
                             .child(
                                 div()
@@ -7554,16 +7672,13 @@ impl RootView {
                                         this.test_connection_from_dialog(cx);
                                     }))
                                     .child(icon(IconName::Plug, 13.0, palette.primary))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_primary)
-                                            .child(if testing {
-                                                "Testando..."
-                                            } else {
-                                                "Testar Conexão"
-                                            }),
-                                    ),
+                                    .child(div().text_xs().text_color(palette.text_primary).child(
+                                        if testing {
+                                            "Testando..."
+                                        } else {
+                                            "Testar Conexão"
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -7633,6 +7748,9 @@ impl Render for RootView {
                 this.filter_focused = false;
                 this.command_palette_open = !this.command_palette_open;
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenPreferences, _, cx| {
+                this.execute_command(PaletteCommand::OpenPreferences, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.open_menu = None;
@@ -7779,7 +7897,9 @@ impl RootView {
             return;
         }
 
-        let tab_idx = self.state.open_execution_plan_tab(conn_id, sql.clone(), analyze);
+        let tab_idx = self
+            .state
+            .open_execution_plan_tab(conn_id, sql.clone(), analyze);
         let rx = self.bridge.explain_query(conn_id, sql, analyze);
         self.state.push_log(
             LogLevel::Info,
@@ -7906,8 +8026,7 @@ impl RootView {
                         this.state.push_message(true, err.to_string());
                     }
                     Err(_) => {
-                        this.state
-                            .push_message(true, "Canal assíncrono encerrado.");
+                        this.state.push_message(true, "Canal assíncrono encerrado.");
                     }
                 }
                 cx.notify();
@@ -7924,7 +8043,9 @@ impl RootView {
         schema: String,
         cx: &mut Context<Self>,
     ) {
-        let tab_idx = self.state.open_erd_tab(conn_id, database.clone(), schema.clone());
+        let tab_idx = self
+            .state
+            .open_erd_tab(conn_id, database.clone(), schema.clone());
         self.refresh_erd_tab(tab_idx, conn_id, database, schema, cx);
     }
 
@@ -7994,6 +8115,15 @@ impl RootView {
         };
         let ext = self.transfer_form.format.extension();
         self.transfer_form.mode = mode;
+        self.transfer_form.delimiter = self.state.settings.data_formats.csv_delimiter.clone();
+        self.transfer_form.include_header = self.state.settings.data_formats.export_include_header;
+        self.transfer_form.null_repr = self.state.settings.data_formats.null_display.clone();
+        self.transfer_form.batch_size = self
+            .state
+            .settings
+            .data_formats
+            .import_batch_size
+            .to_string();
         self.transfer_form.file_path = self
             .exports_dir
             .join(format!("{base_name}.{ext}"))
@@ -8229,12 +8359,7 @@ impl RootView {
         self.refresh_user_manager_tab(tab_idx, conn_id, cx);
     }
 
-    fn refresh_user_manager_tab(
-        &mut self,
-        tab_idx: usize,
-        conn_id: Uuid,
-        cx: &mut Context<Self>,
-    ) {
+    fn refresh_user_manager_tab(&mut self, tab_idx: usize, conn_id: Uuid, cx: &mut Context<Self>) {
         if let Some(WorkspaceTab::UserManager { loading, error, .. }) =
             self.state.tabs.get_mut(tab_idx)
         {
@@ -8274,13 +8399,7 @@ impl RootView {
         .detach();
     }
 
-    fn run_role_sql(
-        &mut self,
-        tab_idx: usize,
-        conn_id: Uuid,
-        sql: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_role_sql(&mut self, tab_idx: usize, conn_id: Uuid, sql: String, cx: &mut Context<Self>) {
         let rx = self.bridge.execute_query(conn_id, sql.clone(), 10);
         self.state.push_log(LogLevel::Info, "roles", sql);
         cx.notify();
@@ -8416,18 +8535,15 @@ impl RootView {
                                         .text_color(palette.primary)
                                         .child(format!("{}{}", node.node_type, rel_label)),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.text_secondary)
-                                        .child(format!(
-                                            "cost: {:.2}..{:.2} · rows: {:.0}{}",
-                                            node.startup_cost,
-                                            node.total_cost,
-                                            node.plan_rows,
-                                            actual_label
-                                        )),
-                                ),
+                                .child(div().text_xs().text_color(palette.text_secondary).child(
+                                    format!(
+                                        "cost: {:.2}..{:.2} · rows: {:.0}{}",
+                                        node.startup_cost,
+                                        node.total_cost,
+                                        node.plan_rows,
+                                        actual_label
+                                    ),
+                                )),
                         )
                         .when_some(node.index_cond.clone(), |s, cond| {
                             s.child(
@@ -8563,16 +8679,13 @@ impl RootView {
                             .items_center()
                             .gap_2()
                             .child(icon(IconName::Flashlight, 14.0, palette.primary))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_primary)
-                                    .child(if analyze {
-                                        "EXPLAIN ANALYZE"
-                                    } else {
-                                        "EXPLAIN"
-                                    }),
-                            )
+                            .child(div().text_xs().text_color(palette.text_primary).child(
+                                if analyze {
+                                    "EXPLAIN ANALYZE"
+                                } else {
+                                    "EXPLAIN"
+                                },
+                            ))
                             .child(
                                 div()
                                     .text_xs()
@@ -8829,24 +8942,18 @@ impl RootView {
                                             .child(st.database.clone()),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(format!(
+                                        div().text_xs().text_color(palette.text_secondary).child(
+                                            format!(
                                                 "conexões: {} · commits: {} · rollbacks: {}",
                                                 st.num_backends, st.xact_commit, st.xact_rollback
-                                            )),
+                                            ),
+                                        ),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.success)
-                                    .child(format!(
-                                        "cache hit: {:.1}% · {:.1} MB",
-                                        st.cache_hit_ratio, mb
-                                    )),
-                            )
+                            .child(div().text_xs().text_color(palette.success).child(format!(
+                                "cache hit: {:.1}% · {:.1} MB",
+                                st.cache_hit_ratio, mb
+                            )))
                     }))
                     .into_any_element(),
             }
@@ -8877,43 +8984,39 @@ impl RootView {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .children(
-                                [
-                                    (MonitoringSubTab::Sessions, "Sessões"),
-                                    (MonitoringSubTab::Locks, "Locks"),
-                                    (MonitoringSubTab::Stats, "Estatísticas"),
-                                ]
-                                .into_iter()
-                                .map(|(tab, label)| {
-                                    let active = sub == tab;
-                                    div()
-                                        .id(SharedString::from(format!("mon-tab-{label}")))
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .rounded(px(4.0))
-                                        .cursor_pointer()
-                                        .bg(if active {
-                                            palette.primary_tint(0.22)
-                                        } else {
-                                            gpui::Hsla::from(palette.surface_elevated)
-                                        })
-                                        .text_xs()
-                                        .text_color(if active {
-                                            palette.primary
-                                        } else {
-                                            palette.text_secondary
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.monitoring_subtab = tab;
-                                            cx.notify();
-                                        }))
-                                        .child(label)
-                                }),
-                            ),
+                        div().flex().items_center().gap_2().children(
+                            [
+                                (MonitoringSubTab::Sessions, "Sessões"),
+                                (MonitoringSubTab::Locks, "Locks"),
+                                (MonitoringSubTab::Stats, "Estatísticas"),
+                            ]
+                            .into_iter()
+                            .map(|(tab, label)| {
+                                let active = sub == tab;
+                                div()
+                                    .id(SharedString::from(format!("mon-tab-{label}")))
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(if active {
+                                        palette.primary_tint(0.22)
+                                    } else {
+                                        gpui::Hsla::from(palette.surface_elevated)
+                                    })
+                                    .text_xs()
+                                    .text_color(if active {
+                                        palette.primary
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.monitoring_subtab = tab;
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            }),
+                        ),
                     )
                     .child(
                         div()
@@ -8950,11 +9053,7 @@ impl RootView {
             .into_any_element()
     }
 
-    fn render_erd_tab(
-        &self,
-        palette: &ThemePalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_erd_tab(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
         let tab_idx = self.state.active_tab;
         let Some(WorkspaceTab::ErDiagram {
             connection_id,
@@ -8974,7 +9073,10 @@ impl RootView {
         let loading = *loading;
         let diagram = diagram.clone();
         let error = error.clone();
-        let zoom_pct = diagram.as_ref().map(|d| (d.zoom * 100.0) as i32).unwrap_or(100);
+        let zoom_pct = diagram
+            .as_ref()
+            .map(|d| (d.zoom * 100.0) as i32)
+            .unwrap_or(100);
 
         let canvas: AnyElement = if loading {
             div()
@@ -9149,18 +9251,15 @@ impl RootView {
                                 .bg(palette.background)
                                 .flex()
                                 .flex_col()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.text_primary)
-                                        .child(format!(
-                                            "{}.{} -> {}.{}",
-                                            rel.source_table,
-                                            rel.source_column,
-                                            rel.target_table,
-                                            rel.target_column
-                                        )),
-                                )
+                                .child(div().text_xs().text_color(palette.text_primary).child(
+                                    format!(
+                                        "{}.{} -> {}.{}",
+                                        rel.source_table,
+                                        rel.source_column,
+                                        rel.target_table,
+                                        rel.target_column
+                                    ),
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -9171,7 +9270,12 @@ impl RootView {
                 )
                 .into_any_element()
         } else {
-            div().p_4().text_xs().text_color(palette.text_secondary).child("Sem diagrama.").into_any_element()
+            div()
+                .p_4()
+                .text_xs()
+                .text_color(palette.text_secondary)
+                .child("Sem diagrama.")
+                .into_any_element()
         };
 
         div()
@@ -9453,11 +9557,8 @@ impl RootView {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children([
+                div().flex().items_center().gap_2().children(
+                    [
                         (TransferMode::Export, "Exportar"),
                         (TransferMode::Import, "Importar"),
                     ]
@@ -9492,45 +9593,40 @@ impl RootView {
                                 cx.notify();
                             }))
                             .child(lbl)
-                    })),
+                    }),
+                ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(TransferFormat::ALL.iter().copied().map(|fmt| {
-                        let active = form.format == fmt;
-                        div()
-                            .id(SharedString::from(format!("tr-fmt-{}", fmt.label())))
-                            .px_2()
-                            .py(px(3.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(if active {
-                                palette.primary
-                            } else {
-                                palette.border
-                            })
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(if active {
-                                palette.primary
-                            } else {
-                                palette.text_secondary
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.transfer_form.format = fmt;
-                                let p = PathBuf::from(&this.transfer_form.file_path);
-                                this.transfer_form.file_path = p
-                                    .with_extension(fmt.extension())
-                                    .display()
-                                    .to_string();
-                                cx.notify();
-                            }))
-                            .child(fmt.label())
-                    })),
-            )
+            .child(div().flex().items_center().gap_2().children(
+                TransferFormat::ALL.iter().copied().map(|fmt| {
+                    let active = form.format == fmt;
+                    div()
+                        .id(SharedString::from(format!("tr-fmt-{}", fmt.label())))
+                        .px_2()
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(if active {
+                            palette.primary
+                        } else {
+                            palette.border
+                        })
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(if active {
+                            palette.primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.transfer_form.format = fmt;
+                            let p = PathBuf::from(&this.transfer_form.file_path);
+                            this.transfer_form.file_path =
+                                p.with_extension(fmt.extension()).display().to_string();
+                            cx.notify();
+                        }))
+                        .child(fmt.label())
+                }),
+            ))
             .child(
                 div()
                     .p_3()
@@ -9618,11 +9714,7 @@ impl RootView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.execute_data_transfer(cx);
                                     }))
-                                    .child(if running {
-                                        "Executando..."
-                                    } else {
-                                        "Executar"
-                                    }),
+                                    .child(if running { "Executando..." } else { "Executar" }),
                             ),
                     ),
             )
@@ -10148,6 +10240,998 @@ impl RootView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fase 7 — Preferências por Categoria e Atalhos Configuráveis
+// ---------------------------------------------------------------------------
+
+impl RootView {
+    /// Trata entrada de teclado quando um campo textual/atalho de Preferências está focado.
+    fn handle_preferences_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if key == "escape" {
+            self.prefs_ui.editing_field = None;
+            self.prefs_ui.edit_buffer.clear();
+            cx.notify();
+            return;
+        }
+        if key == "enter" {
+            self.apply_preferences_edit(cx);
+            return;
+        }
+        if key == "backspace" {
+            self.prefs_ui.edit_buffer.pop();
+            cx.notify();
+            return;
+        }
+        if !mods.control && !mods.alt && !mods.platform {
+            if let Some(ch) = key_char {
+                self.prefs_ui.edit_buffer.push_str(ch);
+            } else if key == "space" {
+                self.prefs_ui.edit_buffer.push(' ');
+            }
+            cx.notify();
+        }
+    }
+
+    fn apply_preferences_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.prefs_ui.editing_field.take() else {
+            return;
+        };
+        let value = std::mem::take(&mut self.prefs_ui.edit_buffer);
+        let trimmed = value.trim().to_string();
+
+        match field {
+            PreferencesField::NullDisplay => {
+                if !trimmed.is_empty() {
+                    self.state.settings.data_formats.null_display = trimmed;
+                }
+            }
+            PreferencesField::CsvDelimiter => {
+                if !value.is_empty() {
+                    self.state.settings.data_formats.csv_delimiter = value
+                        .chars()
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| ",".into());
+                }
+            }
+            PreferencesField::Shortcut(action_id) => {
+                if !trimmed.is_empty() {
+                    self.state
+                        .settings
+                        .keybindings
+                        .bindings
+                        .insert(action_id, trimmed);
+                }
+            }
+        }
+        self.persist_settings();
+        cx.notify();
+    }
+
+    fn apply_keybindings_now(&mut self, cx: &mut Context<Self>) {
+        let bindings = self.state.settings.keybindings.clone();
+        let kb_warnings = register_keybindings(cx, &bindings);
+        if kb_warnings.is_empty() {
+            self.state
+                .push_message(false, "Atalhos de teclado aplicados em tempo real.");
+            self.state.push_log(
+                LogLevel::Info,
+                "keybindings",
+                "Atalhos atualizados com sucesso.",
+            );
+        } else {
+            for w in kb_warnings {
+                self.state
+                    .push_log(LogLevel::Warning, "keybindings", w.clone());
+                self.state.push_message(true, w);
+            }
+            self.state.select_bottom_tab(BottomPanelTab::Messages);
+        }
+        self.persist_settings();
+        cx.notify();
+    }
+
+    fn render_pref_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        desc: &'static str,
+        value: bool,
+        palette: &ThemePalette,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.surface)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_primary)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(desc),
+                    ),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if value {
+                        palette.success
+                    } else {
+                        palette.border
+                    })
+                    .bg(if value {
+                        gpui::Hsla::from(palette.surface_elevated)
+                    } else {
+                        gpui::Hsla::from(palette.background)
+                    })
+                    .text_xs()
+                    .text_color(if value {
+                        palette.success
+                    } else {
+                        palette.text_secondary
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_toggle(this, cx);
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .child(if value { "SIM" } else { "NÃO" }),
+            )
+            .into_any_element()
+    }
+
+    fn render_pref_stepper(
+        &self,
+        id_prefix: &'static str,
+        label: &'static str,
+        value_text: String,
+        palette: &ThemePalette,
+        on_dec: impl Fn(&mut Self) + 'static,
+        on_inc: impl Fn(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.surface)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_primary)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-dec")))
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(palette.text_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                on_dec(this);
+                                this.state.settings = this.state.settings.clone().sanitized();
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child("-"),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_xs()
+                            .text_color(palette.primary)
+                            .child(value_text),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-inc")))
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(palette.text_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                on_inc(this);
+                                this.state.settings = this.state.settings.clone().sanitized();
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child("+"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_preferences_tab(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_cat = self.prefs_ui.active_category;
+        let settings = self.state.settings.clone();
+        let editing_field = self.prefs_ui.editing_field.clone();
+        let edit_buffer = self.prefs_ui.edit_buffer.clone();
+
+        let body: AnyElement = match active_cat {
+            PreferencesCategory::General => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.render_pref_toggle(
+                    "pref-restore-session",
+                    "Restaurar sessão ao iniciar",
+                    "Reabre automaticamente as abas SQL da última execução.",
+                    settings.general.restore_session_on_startup,
+                    palette,
+                    |this, _| {
+                        this.state.settings.general.restore_session_on_startup =
+                            !this.state.settings.general.restore_session_on_startup;
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_toggle(
+                    "pref-autosave-session",
+                    "Salvar sessão automaticamente",
+                    "Grava session.json ao abrir, fechar, salvar scripts ou sair.",
+                    settings.general.auto_save_session,
+                    palette,
+                    |this, _| {
+                        this.state.settings.general.auto_save_session =
+                            !this.state.settings.general.auto_save_session;
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_toggle(
+                    "pref-confirm-ddl",
+                    "Confirmar operações DDL destrutivas",
+                    "Exige modal de confirmação antes de DROP ou alterações críticas.",
+                    settings.general.confirm_destructive_ddl,
+                    palette,
+                    |this, _| {
+                        this.state.settings.general.confirm_destructive_ddl =
+                            !this.state.settings.general.confirm_destructive_ddl;
+                    },
+                    cx,
+                ))
+                .child(
+                    div()
+                        .pt_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("pref-clear-session")
+                                .px_3()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(palette.error)
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(palette.error)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    match this.session_store.clear() {
+                                        Ok(()) => {
+                                            this.state.push_message(
+                                                false,
+                                                "Sessão salva (session.json) removida.",
+                                            );
+                                        }
+                                        Err(err) => {
+                                            this.state.push_message(true, err.to_string());
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Limpar Sessão Salva"),
+                        ),
+                )
+                .into_any_element(),
+            PreferencesCategory::Appearance => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.surface)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .child("Tema Visual (identidade Rust Orange #F97316)"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children([ThemeMode::Dark, ThemeMode::Light].into_iter().map(
+                                    |mode| {
+                                        let active = settings.theme == mode;
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "pref-theme-{}",
+                                                mode.label()
+                                            )))
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if active {
+                                                palette.primary
+                                            } else {
+                                                palette.border
+                                            })
+                                            .bg(if active {
+                                                palette.primary_tint(0.22)
+                                            } else {
+                                                gpui::Hsla::from(palette.background)
+                                            })
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(if active {
+                                                palette.primary
+                                            } else {
+                                                palette.text_secondary
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.state.settings.theme = mode;
+                                                this.persist_settings();
+                                                cx.notify();
+                                            }))
+                                            .child(mode.label())
+                                    },
+                                )),
+                        ),
+                )
+                .child(self.render_pref_toggle(
+                    "pref-sidebar-vis",
+                    "Database Navigator visível",
+                    "Exibe ou oculta o painel lateral esquerdo.",
+                    settings.layout.sidebar_visible,
+                    palette,
+                    |this, _| this.state.toggle_sidebar(),
+                    cx,
+                ))
+                .child(self.render_pref_toggle(
+                    "pref-bottom-vis",
+                    "Painel Inferior visível",
+                    "Exibe ou oculta Resultados, Logs, Mensagens e Histórico.",
+                    settings.layout.bottom_panel_visible,
+                    palette,
+                    |this, _| this.state.toggle_bottom_panel(),
+                    cx,
+                ))
+                .into_any_element(),
+            PreferencesCategory::SqlEditor => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.render_pref_stepper(
+                    "pref-font",
+                    "Tamanho da fonte (10–28)",
+                    format!("{} px", settings.editor.font_size),
+                    palette,
+                    |this| {
+                        this.state.settings.editor.font_size =
+                            this.state.settings.editor.font_size.saturating_sub(1);
+                    },
+                    |this| {
+                        this.state.settings.editor.font_size =
+                            this.state.settings.editor.font_size.saturating_add(1);
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_stepper(
+                    "pref-tab",
+                    "Tamanho da tabulação (1–8 espaços)",
+                    format!("{} esp.", settings.editor.tab_size),
+                    palette,
+                    |this| {
+                        this.state.settings.editor.tab_size =
+                            this.state.settings.editor.tab_size.saturating_sub(1).max(1);
+                    },
+                    |this| {
+                        this.state.settings.editor.tab_size =
+                            this.state.settings.editor.tab_size.saturating_add(1).min(8);
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_toggle(
+                    "pref-line-nums",
+                    "Exibir numeração de linhas",
+                    "Mostra a coluna lateral com o número de cada linha no SQL Editor.",
+                    settings.editor.show_line_numbers,
+                    palette,
+                    |this, _| {
+                        this.state.settings.editor.show_line_numbers =
+                            !this.state.settings.editor.show_line_numbers;
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_toggle(
+                    "pref-word-wrap",
+                    "Quebra de linha automática",
+                    "Preferência persistida para wrapping no editor SQL.",
+                    settings.editor.word_wrap,
+                    palette,
+                    |this, _| {
+                        this.state.settings.editor.word_wrap =
+                            !this.state.settings.editor.word_wrap;
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+            PreferencesCategory::Database => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.render_pref_stepper(
+                    "pref-page-size",
+                    "Tamanho de página padrão do Data Grid (25–1000)",
+                    format!("{}", settings.database.default_page_size),
+                    palette,
+                    |this| {
+                        this.state.settings.database.default_page_size = this
+                            .state
+                            .settings
+                            .database
+                            .default_page_size
+                            .saturating_sub(25);
+                    },
+                    |this| {
+                        this.state.settings.database.default_page_size = this
+                            .state
+                            .settings
+                            .database
+                            .default_page_size
+                            .saturating_add(25);
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_stepper(
+                    "pref-max-rows",
+                    "Limite máximo de linhas no SQL Editor (50–10000)",
+                    format!("{}", settings.database.max_result_rows),
+                    palette,
+                    |this| {
+                        this.state.settings.database.max_result_rows = this
+                            .state
+                            .settings
+                            .database
+                            .max_result_rows
+                            .saturating_sub(100);
+                    },
+                    |this| {
+                        this.state.settings.database.max_result_rows = this
+                            .state
+                            .settings
+                            .database
+                            .max_result_rows
+                            .saturating_add(100);
+                    },
+                    cx,
+                ))
+                .child(self.render_pref_stepper(
+                    "pref-timeout",
+                    "Timeout padrão de consulta (5–600 s)",
+                    format!("{} s", settings.database.default_query_timeout_secs),
+                    palette,
+                    |this| {
+                        this.state.settings.database.default_query_timeout_secs = this
+                            .state
+                            .settings
+                            .database
+                            .default_query_timeout_secs
+                            .saturating_sub(5);
+                    },
+                    |this| {
+                        this.state.settings.database.default_query_timeout_secs = this
+                            .state
+                            .settings
+                            .database
+                            .default_query_timeout_secs
+                            .saturating_add(5);
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+            PreferencesCategory::DataFormats => {
+                let null_editing = editing_field == Some(PreferencesField::NullDisplay);
+                let delim_editing = editing_field == Some(PreferencesField::CsvDelimiter);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .child("Representação textual de NULL (Enter salva)"),
+                            )
+                            .child(
+                                div()
+                                    .id("pref-null-display")
+                                    .w(px(120.0))
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if null_editing {
+                                        palette.primary
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(palette.background)
+                                    .cursor_text()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.prefs_ui.editing_field =
+                                            Some(PreferencesField::NullDisplay);
+                                        this.prefs_ui.edit_buffer = this
+                                            .state
+                                            .settings
+                                            .data_formats
+                                            .null_display
+                                            .clone();
+                                        cx.notify();
+                                    }))
+                                    .child(if null_editing {
+                                        edit_buffer.clone()
+                                    } else {
+                                        settings.data_formats.null_display.clone()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .child("Delimitador CSV padrão (Enter salva)"),
+                            )
+                            .child(
+                                div()
+                                    .id("pref-csv-delim")
+                                    .w(px(80.0))
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if delim_editing {
+                                        palette.primary
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(palette.background)
+                                    .cursor_text()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.prefs_ui.editing_field =
+                                            Some(PreferencesField::CsvDelimiter);
+                                        this.prefs_ui.edit_buffer = this
+                                            .state
+                                            .settings
+                                            .data_formats
+                                            .csv_delimiter
+                                            .clone();
+                                        cx.notify();
+                                    }))
+                                    .child(if delim_editing {
+                                        edit_buffer.clone()
+                                    } else {
+                                        settings.data_formats.csv_delimiter.clone()
+                                    }),
+                            ),
+                    )
+                    .child(self.render_pref_toggle(
+                        "pref-export-header",
+                        "Incluir cabeçalho por padrão em exportações",
+                        "Define o estado inicial do Data Transfer.",
+                        settings.data_formats.export_include_header,
+                        palette,
+                        |this, _| {
+                            this.state.settings.data_formats.export_include_header =
+                                !this.state.settings.data_formats.export_include_header;
+                        },
+                        cx,
+                    ))
+                    .child(self.render_pref_stepper(
+                        "pref-batch-size",
+                        "Batch size padrão para importação (1–5000)",
+                        format!("{}", settings.data_formats.import_batch_size),
+                        palette,
+                        |this| {
+                            this.state.settings.data_formats.import_batch_size = this
+                                .state
+                                .settings
+                                .data_formats
+                                .import_batch_size
+                                .saturating_sub(25)
+                                .max(1);
+                        },
+                        |this| {
+                            this.state.settings.data_formats.import_batch_size = this
+                                .state
+                                .settings
+                                .data_formats
+                                .import_batch_size
+                                .saturating_add(25);
+                        },
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            PreferencesCategory::Security => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.surface)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .child("Modo SSL/TLS padrão"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(
+                                    [
+                                        SslMode::Disable,
+                                        SslMode::Prefer,
+                                        SslMode::Require,
+                                        SslMode::VerifyCa,
+                                        SslMode::VerifyFull,
+                                    ]
+                                    .into_iter()
+                                    .map(|mode| {
+                                        let active = settings.security.default_ssl_mode == mode;
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "pref-ssl-{mode:?}"
+                                            )))
+                                            .px_2()
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if active {
+                                                palette.primary
+                                            } else {
+                                                palette.border
+                                            })
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(if active {
+                                                palette.primary
+                                            } else {
+                                                palette.text_secondary
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.state.settings.security.default_ssl_mode =
+                                                    mode;
+                                                this.persist_settings();
+                                                cx.notify();
+                                            }))
+                                            .child(format!("{mode:?}"))
+                                    }),
+                                ),
+                        ),
+                )
+                .child(self.render_pref_toggle(
+                    "pref-mask-logs",
+                    "Mascarar senhas em logs e diagnósticos",
+                    "Evita exposição acidental de credenciais no painel de Logs.",
+                    settings.security.mask_passwords_in_logs,
+                    palette,
+                    |this, _| {
+                        this.state.settings.security.mask_passwords_in_logs =
+                            !this.state.settings.security.mask_passwords_in_logs;
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+            PreferencesCategory::Keybindings => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_secondary)
+                                .child("Clique em um atalho, digite (ex.: ctrl-shift-k) e pressione Enter. Depois clique em Aplicar."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("pref-kb-reset")
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.settings.keybindings.reset_defaults();
+                                            this.apply_keybindings_now(cx);
+                                        }))
+                                        .child("Restaurar Padrões"),
+                                )
+                                .child(
+                                    div()
+                                        .id("pref-kb-apply")
+                                        .px_3()
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(palette.primary)
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(palette.text_on_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_keybindings_now(cx);
+                                        }))
+                                        .child("Aplicar Atalhos"),
+                                ),
+                        ),
+                )
+                .children(KEYBINDING_DEFS.iter().map(|(id, label, _)| {
+                    let action_id = (*id).to_string();
+                    let action_id_click = action_id.clone();
+                    let is_editing = matches!(
+                        &editing_field,
+                        Some(PreferencesField::Shortcut(cur)) if cur == &action_id
+                    );
+                    let display_val = if is_editing {
+                        edit_buffer.clone()
+                    } else {
+                        settings.keybindings.get_or_default(id)
+                    };
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.surface)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .child(*label),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("pref-kb-{id}")))
+                                .w(px(160.0))
+                                .h(px(24.0))
+                                .px_2()
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if is_editing {
+                                    palette.primary
+                                } else {
+                                    palette.border
+                                })
+                                .bg(palette.background)
+                                .cursor_text()
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(if is_editing {
+                                    palette.primary
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.prefs_ui.editing_field =
+                                        Some(PreferencesField::Shortcut(action_id_click.clone()));
+                                    this.prefs_ui.edit_buffer = this
+                                        .state
+                                        .settings
+                                        .keybindings
+                                        .get_or_default(&action_id_click);
+                                    cx.notify();
+                                }))
+                                .child(display_val),
+                        )
+                }))
+                .into_any_element(),
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .bg(palette.background)
+            // Sidebar de categorias
+            .child(
+                div()
+                    .w(px(210.0))
+                    .flex_shrink_0()
+                    .bg(palette.surface)
+                    .border_r_1()
+                    .border_color(palette.border)
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::Settings, 14.0, palette.primary))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.primary)
+                                    .child("Preferências"),
+                            ),
+                    )
+                    .children(PreferencesCategory::ALL.iter().copied().map(|cat| {
+                        let active = active_cat == cat;
+                        div()
+                            .id(SharedString::from(format!("pref-cat-{}", cat.label())))
+                            .px_2()
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if active {
+                                palette.primary_tint(0.22)
+                            } else {
+                                gpui::Hsla::from(palette.surface)
+                            })
+                            .text_xs()
+                            .text_color(if active {
+                                palette.primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefs_ui.active_category = cat;
+                                this.prefs_ui.editing_field = None;
+                                cx.notify();
+                            }))
+                            .child(cat.label())
+                    })),
+            )
+            // Painel de opções da categoria ativa
+            .child(
+                div()
+                    .id("pref-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.text_primary)
+                            .child(active_cat.label()),
+                    )
                     .child(body),
             )
             .into_any_element()

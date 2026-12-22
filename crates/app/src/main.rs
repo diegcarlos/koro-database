@@ -5,6 +5,7 @@ mod assets;
 mod bridge;
 mod connection_dialog;
 mod data_grid;
+mod preferences_ui;
 mod sql_editor;
 mod structure_editor;
 mod theme;
@@ -21,7 +22,7 @@ use rust_dbeaver_core::{
 use rust_dbeaver_postgres::PostgresDriver;
 use rust_dbeaver_storage::{
     AppPaths, ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore,
-    JsonSettingsStore, LocalSecretStore, SettingsStore,
+    JsonSessionStore, JsonSettingsStore, LocalSecretStore, SessionStore, SettingsStore,
 };
 
 use crate::actions::register_keybindings;
@@ -37,6 +38,7 @@ fn main() {
     let settings_store = JsonSettingsStore::new(&paths);
     let connections_store = JsonConnectionsStore::new(&paths);
     let history_store = JsonHistoryStore::new(&paths);
+    let session_store = JsonSessionStore::new(&paths);
     let secret_store: Arc<dyn SecretStore> = Arc::new(LocalSecretStore::new(&paths));
 
     let mut warnings = Vec::new();
@@ -62,16 +64,30 @@ fn main() {
         }
     };
 
+    let keybindings_for_boot = settings.keybindings.clone();
+    let restore_session = settings.general.restore_session_on_startup;
+
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(PostgresDriver));
     let drivers = registry.list();
     let bridge = Arc::new(AsyncBridge::new(Arc::new(registry), Arc::clone(&secret_store)));
-    let state = AppState::new(settings, drivers, connections_config, history_config);
+    let mut state = AppState::new(settings, drivers, connections_config, history_config);
+
+    if restore_session {
+        match session_store.load() {
+            Ok(Some(snapshot)) => {
+                state.restore_session_snapshot(snapshot);
+            }
+            Ok(None) => {}
+            Err(err) => warnings.push(err.to_string()),
+        }
+    }
 
     gpui_platform::application()
         .with_assets(RemixAssets)
         .run(move |cx: &mut App| {
-            register_keybindings(cx);
+            let kb_warnings = register_keybindings(cx, &keybindings_for_boot);
+            warnings.extend(kb_warnings);
             cx.activate(true);
 
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
@@ -96,6 +112,7 @@ fn main() {
                             settings_store,
                             connections_store,
                             history_store,
+                            session_store,
                             scripts_dir,
                             exports_dir,
                             secret_store,
