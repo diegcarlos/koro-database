@@ -250,6 +250,136 @@ pub fn backspace_word_at(content: &mut String, line: &mut usize, col: &mut usize
     clamp_cursor(content, line, col);
 }
 
+/// Move o cursor para o início da palavra anterior (`Ctrl+Left` / `Ctrl+Shift+Left`).
+pub fn move_word_left(content: &str, line: &mut usize, col: &mut usize) {
+    let lines: Vec<&str> = content.split('\n').collect();
+    if *line >= lines.len() {
+        *line = lines.len().saturating_sub(1);
+    }
+    let current_line = lines.get(*line).copied().unwrap_or("");
+    let chars: Vec<char> = current_line.chars().collect();
+    let mut pos = (*col).min(chars.len());
+
+    if pos == 0 {
+        if *line > 0 {
+            *line -= 1;
+            *col = lines.get(*line).map(|l| l.chars().count()).unwrap_or(0);
+        }
+        return;
+    }
+
+    while pos > 0 && chars[pos - 1].is_whitespace() {
+        pos -= 1;
+    }
+    if pos > 0 && (chars[pos - 1].is_alphanumeric() || chars[pos - 1] == '_') {
+        while pos > 0 && (chars[pos - 1].is_alphanumeric() || chars[pos - 1] == '_') {
+            pos -= 1;
+        }
+    } else if pos > 0 {
+        while pos > 0
+            && !chars[pos - 1].is_whitespace()
+            && !chars[pos - 1].is_alphanumeric()
+            && chars[pos - 1] != '_'
+        {
+            pos -= 1;
+        }
+    }
+    *col = pos;
+}
+
+/// Move o cursor para o fim da próxima palavra (`Ctrl+Right` / `Ctrl+Shift+Right`).
+pub fn move_word_right(content: &str, line: &mut usize, col: &mut usize) {
+    let lines: Vec<&str> = content.split('\n').collect();
+    if *line >= lines.len() {
+        *line = lines.len().saturating_sub(1);
+    }
+    let current_line = lines.get(*line).copied().unwrap_or("");
+    let chars: Vec<char> = current_line.chars().collect();
+    let mut pos = (*col).min(chars.len());
+
+    if pos >= chars.len() {
+        if *line + 1 < lines.len() {
+            *line += 1;
+            *col = 0;
+        }
+        return;
+    }
+
+    while pos < chars.len() && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    if pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
+        while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
+            pos += 1;
+        }
+    } else if pos < chars.len() {
+        while pos < chars.len()
+            && !chars[pos].is_whitespace()
+            && !chars[pos].is_alphanumeric()
+            && chars[pos] != '_'
+        {
+            pos += 1;
+        }
+    }
+    *col = pos;
+}
+
+/// Retorna os limites `(start_col, end_col)` da palavra sob `col` (para duplo clique).
+pub fn word_bounds_at(line_text: &str, col: usize) -> (usize, usize) {
+    let chars: Vec<char> = line_text.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let idx = col.min(chars.len().saturating_sub(1));
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if is_word(chars[idx]) {
+        let mut start = idx;
+        while start > 0 && is_word(chars[start - 1]) {
+            start -= 1;
+        }
+        let mut end = idx + 1;
+        while end < chars.len() && is_word(chars[end]) {
+            end += 1;
+        }
+        (start, end)
+    } else if chars[idx].is_whitespace() {
+        let mut start = idx;
+        while start > 0 && chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let mut end = idx + 1;
+        while end < chars.len() && chars[end].is_whitespace() {
+            end += 1;
+        }
+        (start, end)
+    } else {
+        (idx, idx + 1)
+    }
+}
+
+/// Calcula o intervalo de colunas `(start_col, end_col)` selecionado em uma linha.
+pub fn line_selection_columns(
+    line_idx: usize,
+    line_len: usize,
+    sel: ((usize, usize), (usize, usize)),
+) -> Option<(usize, usize)> {
+    let (start, end) = sel;
+    if line_idx < start.0 || line_idx > end.0 {
+        return None;
+    }
+    let s = if line_idx == start.0 {
+        start.1.min(line_len)
+    } else {
+        0
+    };
+    let e = if line_idx == end.0 {
+        end.1.min(line_len)
+    } else {
+        line_len
+    };
+    if s < e { Some((s, e)) } else { None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +399,41 @@ mod tests {
         delete_selection(&mut text, (0, 0), &mut line, &mut col);
         assert_eq!(text, "");
         assert_eq!((line, col), (0, 0));
+    }
+
+    #[test]
+    fn word_navigation_and_selection_columns_work() {
+        let text = "SELECT id, name\nFROM users_table";
+        let mut line = 0;
+        let mut col = 0;
+        move_word_right(text, &mut line, &mut col);
+        assert_eq!((line, col), (0, 6));
+        move_word_right(text, &mut line, &mut col);
+        assert_eq!((line, col), (0, 9));
+        move_word_left(text, &mut line, &mut col);
+        assert_eq!((line, col), (0, 7));
+
+        // Cruzando quebra de linha
+        line = 1;
+        col = 0;
+        move_word_left(text, &mut line, &mut col);
+        assert_eq!((line, col), (0, 15));
+        move_word_right(text, &mut line, &mut col);
+        assert_eq!((line, col), (1, 0));
+
+        assert_eq!(word_bounds_at("SELECT users_table", 10), (7, 18));
+        assert_eq!(
+            line_selection_columns(0, 15, ((0, 7), (0, 10))),
+            Some((7, 10))
+        );
+        assert_eq!(
+            line_selection_columns(0, 15, ((0, 7), (1, 4))),
+            Some((7, 15))
+        );
+        assert_eq!(
+            line_selection_columns(1, 16, ((0, 7), (1, 4))),
+            Some((0, 4))
+        );
+        assert_eq!(line_selection_columns(2, 10, ((0, 7), (1, 4))), None);
     }
 }
