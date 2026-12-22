@@ -7,8 +7,8 @@ use gpui::{
     point, prelude::*, px, uniform_list,
 };
 use rust_dbeaver_core::{
-    AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, ExecutionPlanNode,
-    IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind, MetadataPath,
+    AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, DriverKind,
+    ExecutionPlanNode, IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind, MetadataPath,
     QueryResultSet, SecretStore, SortSpec, SslMode, TablePageRequest, ThemeMode,
     TransferExportOptions, TransferFormat, TransferMode, TransferReport, WorkspaceTab,
     auto_layout_erd, build_import_insert_statements, build_postgres_mutations, export_erd_mermaid,
@@ -36,7 +36,7 @@ use crate::actions::{
 use crate::advanced_tools::{
     ErdDragState, MonitoringSubTab, TransferField, TransferFormState, UserField, UserFormState,
 };
-use crate::assets::{IconName, brand_icon, brand_logo, icon};
+use crate::assets::{IconName, brand_icon, brand_logo, driver_logo, icon};
 use crate::bridge::AsyncBridge;
 use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
@@ -3497,7 +3497,7 @@ impl RootView {
                                                 div()
                                                     .text_xs()
                                                     .text_color(palette.text_on_primary)
-                                                    .child("Criar Conexão PostgreSQL"),
+                                                    .child("Criar Nova Conexão"),
                                             ),
                                     )
                                 }),
@@ -3538,19 +3538,35 @@ impl RootView {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap_2()
                                             .min_w_0()
-                                            .child(icon(
-                                                IconName::Database,
-                                                14.0,
-                                                if is_connected {
-                                                    palette.success
-                                                } else if is_connecting {
-                                                    palette.warning
-                                                } else {
-                                                    palette.text_secondary
-                                                },
-                                            ))
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size(px(22.0))
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(driver_logo(conn.driver, 18.0))
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .right_0()
+                                                            .bottom_0()
+                                                            .size(px(7.0))
+                                                            .rounded(px(4.0))
+                                                            .border_1()
+                                                            .border_color(palette.background)
+                                                            .bg(if is_connected {
+                                                                palette.success
+                                                            } else if is_connecting {
+                                                                palette.warning
+                                                            } else {
+                                                                palette.border
+                                                            }),
+                                                    ),
+                                            )
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -6234,7 +6250,7 @@ impl RootView {
     ) -> impl IntoElement {
         let commands = [
             (
-                "Nova Conexão PostgreSQL",
+                "Nova Conexão",
                 "",
                 IconName::Plug,
                 PaletteCommand::NewConnection,
@@ -7373,6 +7389,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_editing = dialog.editing_id.is_some();
+        let selected_driver = dialog.driver;
         let active_field = dialog.active_field;
         let ssl_mode = dialog.ssl_mode;
         let favorite = dialog.favorite;
@@ -7423,12 +7440,12 @@ impl RootView {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(icon(IconName::Database, 16.0, palette.primary))
+                                    .child(driver_logo(selected_driver, 20.0))
                                     .child(div().text_sm().text_color(palette.text_primary).child(
                                         if is_editing {
-                                            "Editar Conexão PostgreSQL"
+                                            format!("Editar Conexão — {}", selected_driver.display_name())
                                         } else {
-                                            "Nova Conexão PostgreSQL"
+                                            format!("Nova Conexão — {}", selected_driver.display_name())
                                         },
                                     )),
                             )
@@ -7452,115 +7469,193 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .children(ConnectionField::ALL.iter().copied().map(|field| {
-                                let focused = field == active_field;
-                                let value = dialog.display_value(field);
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
+                            .when(!is_editing, |s| {
+                                s.child(
+                                    div()
+                                        .pb_2()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(
+                                            DriverKind::PRIMARY_UI_DRIVERS.iter().copied().map(
+                                                |kind| {
+                                                    let active = kind == selected_driver;
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "drv-pick-{}",
+                                                            kind.driver_id()
+                                                        )))
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded(px(5.0))
+                                                        .border_1()
+                                                        .border_color(if active {
+                                                            palette.primary
+                                                        } else {
+                                                            palette.border
+                                                        })
+                                                        .bg(if active {
+                                                            palette.primary_tint(0.18)
+                                                        } else {
+                                                            gpui::Hsla::from(palette.background)
+                                                        })
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                if let Some(d) =
+                                                                    this.connection_dialog.as_mut()
+                                                                {
+                                                                    d.set_driver(kind);
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(driver_logo(kind, 16.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(if active {
+                                                                    palette.primary
+                                                                } else {
+                                                                    palette.text_secondary
+                                                                })
+                                                                .child(match kind {
+                                                                    DriverKind::SqlServer => {
+                                                                        "SQL Server"
+                                                                    }
+                                                                    DriverKind::Oracle => "Oracle",
+                                                                    other => other.display_name(),
+                                                                }),
+                                                        )
+                                                },
+                                            ),
+                                        ),
+                                )
+                            })
+                            .children(
+                                ConnectionField::visible_for(selected_driver)
+                                    .iter()
+                                    .copied()
+                                    .map(|field| {
+                                        let focused = field == active_field;
+                                        let value = dialog.display_value(field);
+                                        let lbl = field.label_for(selected_driver);
                                         div()
-                                            .w(px(96.0))
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(field.label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("cf-{}", field.label())))
-                                            .flex_1()
-                                            .h(px(30.0))
-                                            .px_2()
-                                            .rounded(px(5.0))
-                                            .border_1()
-                                            .border_color(if focused {
-                                                palette.primary
-                                            } else {
-                                                palette.border
-                                            })
-                                            .bg(palette.background)
-                                            .cursor_text()
                                             .flex()
                                             .items_center()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(d) = this.connection_dialog.as_mut() {
-                                                    d.active_field = field;
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .text_xs()
-                                            .text_color(palette.text_primary)
-                                            .child(if focused {
-                                                format!("{value}|")
-                                            } else {
-                                                value
-                                            }),
-                                    )
-                            }))
-                            .child(
-                                div()
-                                    .pt_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w(px(96.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child(icon(
-                                                IconName::ShieldCheck,
-                                                12.0,
-                                                palette.primary,
-                                            ))
-                                            .child("SSL/TLS"),
-                                    )
-                                    .child(div().flex().flex_wrap().gap_1().children(
-                                        SslMode::ALL.iter().copied().map(|mode| {
-                                            let selected = mode == ssl_mode;
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "ssl-{}",
-                                                    mode.label()
-                                                )))
-                                                .px_2()
-                                                .py(px(3.0))
-                                                .rounded(px(4.0))
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    palette.primary
-                                                } else {
-                                                    palette.border
-                                                })
-                                                .bg(if selected {
-                                                    palette.primary_tint(0.18).into()
-                                                } else {
-                                                    palette.background
-                                                })
-                                                .cursor_pointer()
-                                                .text_xs()
-                                                .text_color(if selected {
-                                                    palette.primary
-                                                } else {
-                                                    palette.text_secondary
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if let Some(d) = this.connection_dialog.as_mut()
-                                                    {
-                                                        d.ssl_mode = mode;
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(mode.label())
-                                        }),
-                                    )),
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .w(px(124.0))
+                                                    .text_xs()
+                                                    .text_color(palette.text_secondary)
+                                                    .child(lbl),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("cf-{lbl}")))
+                                                    .flex_1()
+                                                    .h(px(30.0))
+                                                    .px_2()
+                                                    .rounded(px(5.0))
+                                                    .border_1()
+                                                    .border_color(if focused {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.border
+                                                    })
+                                                    .bg(palette.background)
+                                                    .cursor_text()
+                                                    .flex()
+                                                    .items_center()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(d) =
+                                                            this.connection_dialog.as_mut()
+                                                        {
+                                                            d.active_field = field;
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .text_xs()
+                                                    .text_color(palette.text_primary)
+                                                    .child(if focused {
+                                                        format!("{value}|")
+                                                    } else {
+                                                        value
+                                                    }),
+                                            )
+                                    }),
                             )
+                            .when(!selected_driver.is_file_based(), |s| {
+                                s.child(
+                                    div()
+                                        .pt_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(124.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_xs()
+                                                .text_color(palette.text_secondary)
+                                                .child(icon(
+                                                    IconName::ShieldCheck,
+                                                    12.0,
+                                                    palette.primary,
+                                                ))
+                                                .child("SSL/TLS"),
+                                        )
+                                        .child(div().flex().flex_wrap().gap_1().children(
+                                            SslMode::ALL.iter().copied().map(|mode| {
+                                                let selected = mode == ssl_mode;
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "ssl-{}",
+                                                        mode.label()
+                                                    )))
+                                                    .px_2()
+                                                    .py(px(3.0))
+                                                    .rounded(px(4.0))
+                                                    .border_1()
+                                                    .border_color(if selected {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.border
+                                                    })
+                                                    .bg(if selected {
+                                                        palette.primary_tint(0.18).into()
+                                                    } else {
+                                                        palette.background
+                                                    })
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .text_color(if selected {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.text_secondary
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(d) =
+                                                            this.connection_dialog.as_mut()
+                                                        {
+                                                            d.ssl_mode = mode;
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child(mode.label())
+                                            }),
+                                        )),
+                                )
+                            })
                             .child(
                                 div()
                                     .pt_1()

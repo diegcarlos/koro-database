@@ -19,7 +19,9 @@ use gpui::{
 use rust_dbeaver_core::{
     AppSettings, AppState, ConnectionsConfig, DriverRegistry, QueryHistoryConfig, SecretStore,
 };
+use rust_dbeaver_mysql::{MariaDbDriver, MySqlDriver};
 use rust_dbeaver_postgres::PostgresDriver;
+use rust_dbeaver_sqlite::SqliteDriver;
 use rust_dbeaver_storage::{
     AppPaths, ConnectionsStore, HistoryStore, JsonConnectionsStore, JsonHistoryStore,
     JsonSessionStore, JsonSettingsStore, LocalSecretStore, SessionStore, SettingsStore,
@@ -69,6 +71,9 @@ fn main() {
 
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(PostgresDriver));
+    registry.register(Arc::new(MySqlDriver));
+    registry.register(Arc::new(MariaDbDriver));
+    registry.register(Arc::new(SqliteDriver));
     let drivers = registry.list();
     let bridge = Arc::new(AsyncBridge::new(Arc::new(registry), Arc::clone(&secret_store)));
     let mut state = AppState::new(settings, drivers, connections_config, history_config);

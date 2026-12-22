@@ -1,0 +1,13 @@
+[package]
+name = "rust_dbeaver_mysql"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Drivers MySQL e MariaDB para o KORO - Database Studio"
+
+[dependencies]
+async-trait.workspace = true
+mysql_async.workspace = true
+rust_dbeaver_core.workspace = true
+tokio.workspace = true
+uuid.workspace = true

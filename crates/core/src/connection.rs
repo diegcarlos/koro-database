@@ -21,6 +21,22 @@ pub enum DriverKind {
 }
 
 impl DriverKind {
+    /// Drivers principais exibidos com logo no seletor de nova conexão.
+    pub const PRIMARY_UI_DRIVERS: &'static [DriverKind] = &[
+        Self::PostgreSql,
+        Self::MySql,
+        Self::MariaDb,
+        Self::Sqlite,
+        Self::Firebird,
+        Self::SqlServer,
+        Self::Oracle,
+    ];
+
+    /// Indica se o banco opera sobre arquivo local em vez de host/porta TCP.
+    pub fn is_file_based(&self) -> bool {
+        matches!(self, Self::Sqlite | Self::DuckDb)
+    }
+
     /// Identificador textual estável usado no `DriverRegistry`.
     pub fn driver_id(&self) -> &'static str {
         match self {
@@ -166,15 +182,32 @@ pub struct ConnectionProfile {
 impl ConnectionProfile {
     /// Cria um perfil PostgreSQL padrão pronto para edição pelo usuário.
     pub fn new_postgres_default() -> Self {
+        Self::new_for_driver(DriverKind::PostgreSql)
+    }
+
+    /// Cria um perfil com valores padrão apropriados para o SGBD selecionado.
+    pub fn new_for_driver(driver: DriverKind) -> Self {
+        let (name, host, port, database, username) = match driver {
+            DriverKind::PostgreSql => ("PostgreSQL Local", "127.0.0.1", Some(5432), "postgres", "postgres"),
+            DriverKind::MySql => ("MySQL Local", "127.0.0.1", Some(3306), "", "root"),
+            DriverKind::MariaDb => ("MariaDB Local", "127.0.0.1", Some(3306), "", "root"),
+            DriverKind::Sqlite => ("SQLite Local", "", None, "local.db", ""),
+            DriverKind::Firebird => ("Firebird Local", "127.0.0.1", Some(3050), "/var/lib/firebird/data/app.fdb", "SYSDBA"),
+            DriverKind::SqlServer => ("SQL Server Local", "127.0.0.1", Some(1433), "master", "sa"),
+            DriverKind::Oracle => ("Oracle Local", "127.0.0.1", Some(1521), "XEPDB1", "system"),
+            DriverKind::CockroachDb => ("CockroachDB Local", "127.0.0.1", Some(26257), "defaultdb", "root"),
+            DriverKind::DuckDb => ("DuckDB Local", "", None, "local.duckdb", ""),
+            DriverKind::H2 => ("H2 Local", "127.0.0.1", Some(9092), "test", "sa"),
+        };
         Self {
             id: Uuid::new_v4(),
-            name: "PostgreSQL Local".to_string(),
-            driver: DriverKind::PostgreSql,
+            name: name.to_string(),
+            driver,
             folder_id: None,
-            host: "127.0.0.1".to_string(),
-            port: Some(5432),
-            database: "postgres".to_string(),
-            username: "postgres".to_string(),
+            host: host.to_string(),
+            port,
+            database: database.to_string(),
+            username: username.to_string(),
             ssl_mode: SslMode::Prefer,
             ssh_tunnel: None,
             connect_timeout_secs: 10,
@@ -190,7 +223,7 @@ impl ConnectionProfile {
                 "O nome da conexão é obrigatório.".into(),
             ));
         }
-        if self.driver.default_port().is_some() {
+        if !self.driver.is_file_based() {
             if self.host.trim().is_empty() {
                 return Err(CoreError::Validation("O host é obrigatório.".into()));
             }
@@ -203,10 +236,13 @@ impl ConnectionProfile {
                 return Err(CoreError::Validation("O usuário é obrigatório.".into()));
             }
         }
-        if self.database.trim().is_empty() {
-            return Err(CoreError::Validation(
-                "O nome do banco de dados é obrigatório.".into(),
-            ));
+        let allow_empty_db = matches!(self.driver, DriverKind::MySql | DriverKind::MariaDb);
+        if !allow_empty_db && self.database.trim().is_empty() {
+            return Err(CoreError::Validation(if self.driver.is_file_based() {
+                "Informe o caminho do arquivo de banco ou ':memory:'.".into()
+            } else {
+                "O nome do banco de dados é obrigatório.".into()
+            }));
         }
         if self.connect_timeout_secs == 0 {
             return Err(CoreError::Validation(

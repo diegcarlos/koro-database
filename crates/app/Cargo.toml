@@ -20,3 +20,5 @@ rust_dbeaver_core.workspace = true
 rust_dbeaver_storage.workspace = true
 rust_dbeaver_sql.workspace = true
 rust_dbeaver_postgres.workspace = true
+rust_dbeaver_sqlite.workspace = true
+rust_dbeaver_mysql.workspace = true

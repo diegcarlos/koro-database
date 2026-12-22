@@ -48,8 +48,8 @@
 | Pastas, favoritos, histórico, import/export | Conexões | Média | Todos | PARTIAL | Navigator Folders | Favoritos, filtro e export/import testados | Pastas na UI ainda pendentes; histórico salvo em `connections.json` |
 | Driver PostgreSQL completo | Drivers | Alta | PostgreSQL | IMPLEMENTED | `org.jkiss.dbeaver.ext.postgresql` | 2 unitários ok; 1 integração `#[ignore]` | Introspecção real pronta (`TEST_POSTGRES_URL`); `podman` sem `/etc/subuid` no host |
 | Driver Firebird | Drivers | Alta | Firebird | NOT_STARTED | `org.jkiss.dbeaver.ext.firebird` | — | Próximo driver após PostgreSQL |
-| Driver SQLite | Drivers | Média | SQLite | NOT_STARTED | `org.jkiss.dbeaver.ext.sqlite` | — | Planejado pós-PostgreSQL |
-| Driver MySQL / MariaDB | Drivers | Média | MySQL, MariaDB | NOT_STARTED | `org.jkiss.dbeaver.ext.mysql` | — | Planejado pós-PostgreSQL |
+| Driver SQLite | Drivers | Média | SQLite | TESTED | `org.jkiss.dbeaver.ext.sqlite` | `sqlite_end_to_end_introspection_crud_explain_and_erd` | `rusqlite` bundled em `spawn_blocking`: CRUD, PK/FK, transações, `EXPLAIN QUERY PLAN` e ERD |
+| Driver MySQL / MariaDB | Drivers | Média | MySQL, MariaDB | IMPLEMENTED | `org.jkiss.dbeaver.ext.mysql` | `registers_mysql_and_mariadb_drivers` | `mysql_async` com pool e TLS: introspecção `information_schema`, paginação, transações, EXPLAIN, processlist e ERD |
 | Driver Microsoft SQL Server | Drivers | Média | SQL Server | NOT_STARTED | `org.jkiss.dbeaver.ext.mssql` | — | Planejado |
 | Driver Oracle Database | Drivers | Baixa | Oracle | NOT_STARTED | `org.jkiss.dbeaver.ext.oracle` | — | Planejado |
 | Driver CockroachDB | Drivers | Baixa | CockroachDB | NOT_STARTED | `org.jkiss.dbeaver.ext.postgresql` | — | Planejado |

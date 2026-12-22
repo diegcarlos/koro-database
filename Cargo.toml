@@ -4,6 +4,8 @@ members = [
     "crates/storage",
     "crates/sql",
     "crates/drivers/postgres",
+    "crates/drivers/sqlite",
+    "crates/drivers/mysql",
     "crates/app",
 ]
 default-members = ["crates/app"]
@@ -28,6 +30,8 @@ async-trait = "0.1"
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.13"
+rusqlite = { version = "0.32", features = ["bundled"] }
+mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
 rustls = { version = "0.23", features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1.0"
 
@@ -35,3 +39,5 @@ rust_dbeaver_core = { path = "crates/core" }
 rust_dbeaver_storage = { path = "crates/storage" }
 rust_dbeaver_sql = { path = "crates/sql" }
 rust_dbeaver_postgres = { path = "crates/drivers/postgres" }
+rust_dbeaver_sqlite = { path = "crates/drivers/sqlite" }
+rust_dbeaver_mysql = { path = "crates/drivers/mysql" }

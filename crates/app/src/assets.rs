@@ -1,13 +1,27 @@
 use std::borrow::Cow;
 
 use anyhow::Result;
-use gpui::{AssetSource, Img, Rgba, SharedString, Svg, Styled, img, px, svg};
+use gpui::{AssetSource, Img, ObjectFit, Rgba, SharedString, Styled, StyledImage, Svg, img, px, svg};
+use rust_dbeaver_core::DriverKind;
 
 /// Caminho lógico do ícone oficial do app dentro de `RemixAssets`.
 pub const BRAND_ICON_PATH: &str = "logos/ico.png";
 
 /// Caminho lógico do logo oficial do app dentro de `RemixAssets`.
 pub const BRAND_LOGO_PATH: &str = "logos/logo.png";
+
+/// Caminho lógico do logo de um SGBD dentro de `RemixAssets`.
+pub fn driver_logo_path(kind: DriverKind) -> &'static str {
+    match kind {
+        DriverKind::PostgreSql | DriverKind::CockroachDb => "logos/database/postgress.png",
+        DriverKind::MySql => "logos/database/mysql.png",
+        DriverKind::MariaDb => "logos/database/mariadb.png",
+        DriverKind::Sqlite | DriverKind::DuckDb => "logos/database/sqlite.png",
+        DriverKind::Firebird => "logos/database/firebird.png",
+        DriverKind::SqlServer => "logos/database/sqlserver.png",
+        DriverKind::Oracle | DriverKind::H2 => "logos/database/oracle.png",
+    }
+}
 
 /// Nomes tipados dos ícones oficiais do Remix Icon embutidos no binário.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +207,27 @@ impl AssetSource for RemixAssets {
             "icons/remix/magic-line.svg" => Some(include_bytes!("../../../assets/icons/remix/magic-line.svg")),
             BRAND_ICON_PATH => Some(include_bytes!("../../../assets/logos/ico.png")),
             BRAND_LOGO_PATH => Some(include_bytes!("../../../assets/logos/logo.png")),
+            "logos/database/postgress.png" => {
+                Some(include_bytes!("../../../assets/logos/database/postgress.png"))
+            }
+            "logos/database/mysql.png" => {
+                Some(include_bytes!("../../../assets/logos/database/mysql.png"))
+            }
+            "logos/database/mariadb.png" => {
+                Some(include_bytes!("../../../assets/logos/database/mariadb.png"))
+            }
+            "logos/database/sqlite.png" => {
+                Some(include_bytes!("../../../assets/logos/database/sqlite.png"))
+            }
+            "logos/database/firebird.png" => {
+                Some(include_bytes!("../../../assets/logos/database/firebird.png"))
+            }
+            "logos/database/sqlserver.png" => {
+                Some(include_bytes!("../../../assets/logos/database/sqlserver.png"))
+            }
+            "logos/database/oracle.png" => {
+                Some(include_bytes!("../../../assets/logos/database/oracle.png"))
+            }
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -230,5 +265,13 @@ pub fn brand_logo(height_px: f32) -> Img {
     img(SharedString::from(BRAND_LOGO_PATH))
         .h(px(height_px))
         .w(px(height_px * (1536.0 / 473.0)))
+        .flex_shrink_0()
+}
+
+/// Renderiza o ícone/logo oficial do SGBD ajustado sem distorção.
+pub fn driver_logo(kind: DriverKind, size_px: f32) -> Img {
+    img(SharedString::from(driver_logo_path(kind)))
+        .size(px(size_px))
+        .object_fit(ObjectFit::Contain)
         .flex_shrink_0()
 }
