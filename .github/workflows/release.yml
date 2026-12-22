@@ -37,6 +37,23 @@ jobs:
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          # Sincroniza a versão da tag/input no [workspace.package] para .rpm e .deb
+          python3 -c '
+          import re, sys
+          ver = sys.argv[1]
+          with open("Cargo.toml", "r", encoding="utf-8") as f:
+              text = f.read()
+          updated, n = re.subn(
+              r"(?ms)(^\[workspace\.package\]\s.*?^version\s*=\s*\")[^\"]+(\")",
+              rf"\g<1>{ver}\g<2>",
+              text,
+              count=1,
+          )
+          assert n == 1, "Falha ao atualizar [workspace.package].version em Cargo.toml"
+          with open("Cargo.toml", "w", encoding="utf-8") as f:
+              f.write(updated)
+          print(f"Cargo.toml sincronizado para version = {ver}")
+          ' "${VERSION}"
 
       - name: Instalar dependências nativas do sistema (GPUI / Wayland / X11 / Vulkan)
         run: |
@@ -188,6 +205,7 @@ jobs:
             -d "BinaryPath=$bin" `
             -d "IconPath=$ico" `
             -o "dist\koro-database-studio-$ver-x86_64.msi"
+          Remove-Item "dist\*.wixpdb" -Force -ErrorAction SilentlyContinue
           Get-ChildItem dist\
 
       - name: Upload artefatos Windows
