@@ -11,13 +11,12 @@ use rust_dbeaver_core::{
     AppState, BottomPanelTab, CellValue, ColumnSpec, ConnectionProfile, DriverKind,
     ExecutionPlanNode, IndexSpec, KEYBINDING_DEFS, LogLevel, MetadataNode, MetadataNodeKind,
     MetadataPath, PAGE_SIZE_MAX, PAGE_SIZE_MIN, QueryResultSet, SecretStore, SortSpec, SslMode,
-    TablePageRequest, ThemeMode,
-    TransferExportOptions, TransferFormat, TransferMode, TransferReport, WorkspaceTab,
-    auto_layout_erd, build_import_insert_statements, build_postgres_mutations, export_erd_mermaid,
-    export_result_set, format_row_as_csv, format_row_as_sql_insert, generate_alter_table_ddl,
-    generate_create_role_sql, generate_create_table_ddl, generate_drop_role_sql,
-    generate_drop_table_ddl, generate_grant_sql, generate_revoke_sql, parse_csv_rows,
-    parse_json_rows,
+    TablePageRequest, ThemeMode, TransferExportOptions, TransferFormat, TransferMode,
+    TransferReport, WorkspaceTab, auto_layout_erd, build_import_insert_statements,
+    build_postgres_mutations, export_erd_mermaid, export_result_set, format_row_as_csv,
+    format_row_as_sql_insert, generate_alter_table_ddl, generate_create_role_sql,
+    generate_create_table_ddl, generate_drop_role_sql, generate_drop_table_ddl, generate_grant_sql,
+    generate_revoke_sql, parse_csv_rows, parse_json_rows,
 };
 use rust_dbeaver_sql::{
     CatalogHints, CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql,
@@ -443,7 +442,7 @@ impl RootView {
                         this.state.push_log(
                             LogLevel::Info,
                             "updater",
-                            format!("Nova versão disponível no GitHub: {}", release.tag_name),
+                            format!("Nova versão disponível: {}", release.tag_name),
                         );
                         this.available_update = Some(release.clone());
                         if open_modal || this.update_modal_open {
@@ -1176,8 +1175,11 @@ impl RootView {
             None => tree_catalog,
         };
         let dialect = self.active_sql_dialect();
-        self.autocomplete_items = suggest_completions_for_dialect(content, offset, &catalog, dialect);
-        if self.autocomplete_items.is_empty() || self.autocomplete_selected >= self.autocomplete_items.len() {
+        self.autocomplete_items =
+            suggest_completions_for_dialect(content, offset, &catalog, dialect);
+        if self.autocomplete_items.is_empty()
+            || self.autocomplete_selected >= self.autocomplete_items.len()
+        {
             self.autocomplete_selected = 0;
         }
         if needs_prefetch && let Some(id) = active_conn {
@@ -2134,9 +2136,7 @@ impl RootView {
                     if let Some(item) = cx.read_from_clipboard()
                         && let Some(raw) = item.text()
                     {
-                        let clean: String = raw
-                            .replace("\r\n", " ")
-                            .replace(['\n', '\r'], " ");
+                        let clean: String = raw.replace("\r\n", " ").replace(['\n', '\r'], " ");
                         let filtered: String = if digits_only {
                             clean.chars().filter(|c| c.is_ascii_digit()).collect()
                         } else {
@@ -2583,9 +2583,9 @@ impl RootView {
                         dirty,
                         ..
                     }) = self.state.tabs.get_mut(self.state.active_tab)
-                        && let Some(s) = self
-                            .editor_history
-                            .redo(*id, content, *cursor_line, *cursor_col)
+                        && let Some(s) =
+                            self.editor_history
+                                .redo(*id, content, *cursor_line, *cursor_col)
                     {
                         *content = s.content;
                         *cursor_line = s.cursor_line;
@@ -2827,16 +2827,19 @@ impl RootView {
         };
         let tab_id = *tab_id;
 
-        let clear_sel_if_present =
-            |anc: &mut Option<(usize, usize)>, txt: &mut String, cl: &mut usize, cc: &mut usize| -> bool {
-                if let Some(a) = anc.take()
-                    && a != (*cl, *cc)
-                {
-                    delete_selection(txt, a, cl, cc);
-                    return true;
-                }
-                false
-            };
+        let clear_sel_if_present = |anc: &mut Option<(usize, usize)>,
+                                    txt: &mut String,
+                                    cl: &mut usize,
+                                    cc: &mut usize|
+         -> bool {
+            if let Some(a) = anc.take()
+                && a != (*cl, *cc)
+            {
+                delete_selection(txt, a, cl, cc);
+                return true;
+            }
+            false
+        };
 
         match key {
             "enter" => {
@@ -4011,12 +4014,7 @@ impl RootView {
                             .on_click(|_, window, _| {
                                 window.minimize_window();
                             })
-                            .child(
-                                div()
-                                    .w(px(10.0))
-                                    .h(px(1.5))
-                                    .bg(palette.text_secondary),
-                            ),
+                            .child(div().w(px(10.0)).h(px(1.5)).bg(palette.text_secondary)),
                     )
                     .child(
                         div()
@@ -8962,9 +8960,15 @@ impl RootView {
                                     .child(driver_logo(selected_driver, 20.0))
                                     .child(div().text_sm().text_color(palette.text_primary).child(
                                         if is_editing {
-                                            format!("Editar Conexão — {}", selected_driver.display_name())
+                                            format!(
+                                                "Editar Conexão — {}",
+                                                selected_driver.display_name()
+                                            )
                                         } else {
-                                            format!("Nova Conexão — {}", selected_driver.display_name())
+                                            format!(
+                                                "Nova Conexão — {}",
+                                                selected_driver.display_name()
+                                            )
                                         },
                                     )),
                             )
@@ -8989,71 +8993,56 @@ impl RootView {
                             .flex_col()
                             .gap_2()
                             .when(!is_editing, |s| {
-                                s.child(
-                                    div()
-                                        .pb_2()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_1()
-                                        .children(
-                                            DriverKind::PRIMARY_UI_DRIVERS.iter().copied().map(
-                                                |kind| {
-                                                    let active = kind == selected_driver;
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "drv-pick-{}",
-                                                            kind.driver_id()
-                                                        )))
-                                                        .px_2()
-                                                        .py_1()
-                                                        .rounded(px(5.0))
-                                                        .border_1()
-                                                        .border_color(if active {
-                                                            palette.primary
-                                                        } else {
-                                                            palette.border
-                                                        })
-                                                        .bg(if active {
-                                                            palette.primary_tint(0.18)
-                                                        } else {
-                                                            gpui::Hsla::from(palette.background)
-                                                        })
-                                                        .cursor_pointer()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                if let Some(d) =
-                                                                    this.connection_dialog.as_mut()
-                                                                {
-                                                                    d.set_driver(kind);
-                                                                }
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(driver_logo(kind, 16.0))
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(if active {
-                                                                    palette.primary
-                                                                } else {
-                                                                    palette.text_secondary
-                                                                })
-                                                                .child(match kind {
-                                                                    DriverKind::SqlServer => {
-                                                                        "SQL Server"
-                                                                    }
-                                                                    DriverKind::Oracle => "Oracle",
-                                                                    other => other.display_name(),
-                                                                }),
-                                                        )
-                                                },
-                                            ),
-                                        ),
-                                )
+                                s.child(div().pb_2().flex().flex_wrap().gap_1().children(
+                                    DriverKind::PRIMARY_UI_DRIVERS.iter().copied().map(|kind| {
+                                        let active = kind == selected_driver;
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "drv-pick-{}",
+                                                kind.driver_id()
+                                            )))
+                                            .px_2()
+                                            .py_1()
+                                            .rounded(px(5.0))
+                                            .border_1()
+                                            .border_color(if active {
+                                                palette.primary
+                                            } else {
+                                                palette.border
+                                            })
+                                            .bg(if active {
+                                                palette.primary_tint(0.18)
+                                            } else {
+                                                gpui::Hsla::from(palette.background)
+                                            })
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(d) = this.connection_dialog.as_mut() {
+                                                    d.set_driver(kind);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(driver_logo(kind, 16.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(if active {
+                                                        palette.primary
+                                                    } else {
+                                                        palette.text_secondary
+                                                    })
+                                                    .child(match kind {
+                                                        DriverKind::SqlServer => "SQL Server",
+                                                        DriverKind::Oracle => "Oracle",
+                                                        other => other.display_name(),
+                                                    }),
+                                            )
+                                    }),
+                                ))
                             })
                             .children(
                                 ConnectionField::visible_for(selected_driver)
@@ -9531,7 +9520,7 @@ impl RootView {
                                 div()
                                     .text_sm()
                                     .text_color(palette.text_primary)
-                                    .child("Consultando GitHub Releases..."),
+                                    .child("Consultando Releases..."),
                             ),
                         UpdateModalState::UpToDate {
                             current_version,
@@ -9559,7 +9548,7 @@ impl RootView {
                                     .text_xs()
                                     .text_color(palette.text_secondary)
                                     .child(format!(
-                                        "Versão instalada: v{current_version} • Último release no GitHub: v{latest_version}"
+                                        "Versão instalada: v{current_version}"
                                     )),
                             ),
                         UpdateModalState::Available(release) => {
@@ -9645,7 +9634,7 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_secondary)
-                                    .child("Aguarde enquanto o pacote é transferido do GitHub Releases."),
+                                    .child("Aguarde enquanto o pacote é transferido do Releases."),
                             ),
                         UpdateModalState::Installed(outcome) => {
                             let (title, detail) = match outcome {
@@ -10407,15 +10396,7 @@ impl RootView {
         }
         let mut sel_all = self.input_select_all;
         let changed = if let Some(target) = self.transfer_form.active_text_mut() {
-            Self::apply_single_line_input_key(
-                target,
-                &mut sel_all,
-                key,
-                mods,
-                key_char,
-                false,
-                cx,
-            )
+            Self::apply_single_line_input_key(target, &mut sel_all, key, mods, key_char, false, cx)
         } else {
             false
         };
@@ -10440,15 +10421,7 @@ impl RootView {
         }
         let mut sel_all = self.input_select_all;
         let changed = if let Some(target) = self.user_form.active_text_mut() {
-            Self::apply_single_line_input_key(
-                target,
-                &mut sel_all,
-                key,
-                mods,
-                key_char,
-                false,
-                cx,
-            )
+            Self::apply_single_line_input_key(target, &mut sel_all, key, mods, key_char, false, cx)
         } else {
             false
         };

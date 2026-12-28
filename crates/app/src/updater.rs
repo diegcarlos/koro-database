@@ -137,10 +137,11 @@ pub fn select_platform_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
     };
 
     for suffix in preferred_suffixes {
-        if let Some(found) = assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()))
-        {
+        if let Some(found) = assets.iter().find(|a| {
+            a.name
+                .to_ascii_lowercase()
+                .ends_with(&suffix.to_ascii_lowercase())
+        }) {
             return Some(found.clone());
         }
     }
@@ -149,11 +150,9 @@ pub fn select_platform_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
 
 /// Consulta a API pública de Releases do GitHub para verificar se há versão mais nova.
 pub async fn check_for_updates() -> Result<UpdateCheckOutcome, String> {
-    let url = format!(
-        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
-    );
-    let body = https_get_bytes(&url, "application/vnd.github+json", Duration::from_secs(15))
-        .await?;
+    let url = format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
+    let body =
+        https_get_bytes(&url, "application/vnd.github+json", Duration::from_secs(15)).await?;
 
     let payload: GitHubReleasePayload = serde_json::from_slice(&body)
         .map_err(|err| format!("Resposta inválida da API do GitHub: {err}"))?;
@@ -216,9 +215,8 @@ pub async fn download_and_install_asset(asset: ReleaseAsset) -> Result<InstallOu
                     format!("Falha ao gravar nova AppImage em {}: {e}", staged.display())
                 })?;
                 make_executable(&staged)?;
-                std::fs::rename(&staged, &target_path).map_err(|e| {
-                    format!("Falha ao substituir AppImage atual: {e}")
-                })?;
+                std::fs::rename(&staged, &target_path)
+                    .map_err(|e| format!("Falha ao substituir AppImage atual: {e}"))?;
                 return Ok(InstallOutcome::ReplacedNeedsRestart(target_path));
             }
         }
@@ -243,18 +241,26 @@ pub async fn download_and_install_asset(asset: ReleaseAsset) -> Result<InstallOu
     }
 
     // Caso 3: Salvar em Downloads (ou diretório temporário) e abrir instalador/arquivo
-    let target_dir = dirs::download_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("koro-updates"));
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Falha ao criar pasta de downloads {}: {e}", target_dir.display()))?;
+    let target_dir =
+        dirs::download_dir().unwrap_or_else(|| std::env::temp_dir().join("koro-updates"));
+    std::fs::create_dir_all(&target_dir).map_err(|e| {
+        format!(
+            "Falha ao criar pasta de downloads {}: {e}",
+            target_dir.display()
+        )
+    })?;
 
     let safe_name = Path::new(&asset.name)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("koro-update.bin");
     let dest_path = target_dir.join(safe_name);
-    std::fs::write(&dest_path, &bytes)
-        .map_err(|e| format!("Falha ao salvar atualização em {}: {e}", dest_path.display()))?;
+    std::fs::write(&dest_path, &bytes).map_err(|e| {
+        format!(
+            "Falha ao salvar atualização em {}: {e}",
+            dest_path.display()
+        )
+    })?;
 
     #[cfg(unix)]
     if safe_name.ends_with(".AppImage") {
@@ -277,15 +283,22 @@ pub fn relaunch_updated_app(replaced_path: Option<&Path>) -> Result<(), String> 
         if let Some(appimage) = std::env::var_os("APPIMAGE") {
             PathBuf::from(appimage)
         } else {
-            std::env::current_exe().map_err(|e| format!("Não foi possível localizar o executável: {e}"))?
+            std::env::current_exe()
+                .map_err(|e| format!("Não foi possível localizar o executável: {e}"))?
         }
         #[cfg(not(target_os = "linux"))]
-        std::env::current_exe().map_err(|e| format!("Não foi possível localizar o executável: {e}"))?
+        std::env::current_exe()
+            .map_err(|e| format!("Não foi possível localizar o executável: {e}"))?
     };
 
     std::process::Command::new(&exe_to_run)
         .spawn()
-        .map_err(|e| format!("Falha ao iniciar versão atualizada ({}): {e}", exe_to_run.display()))?;
+        .map_err(|e| {
+            format!(
+                "Falha ao iniciar versão atualizada ({}): {e}",
+                exe_to_run.display()
+            )
+        })?;
     std::process::exit(0);
 }
 
@@ -357,7 +370,9 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
     };
     let (host, port) = match host_port.rsplit_once(':') {
         Some((h, p)) if !h.contains(']') => {
-            let parsed = p.parse::<u16>().map_err(|_| format!("Porta inválida na URL: {url}"))?;
+            let parsed = p
+                .parse::<u16>()
+                .map_err(|_| format!("Porta inválida na URL: {url}"))?;
             (h.to_string(), parsed)
         }
         _ => (host_port.to_string(), 443),
@@ -413,7 +428,7 @@ async fn https_get_bytes(
             Ok::<Vec<u8>, String>(buf)
         })
         .await
-        .map_err(|_| "Tempo limite excedido ao consultar o GitHub.".to_string())??;
+        .map_err(|_| "Tempo limite excedido ao consultar.".to_string())??;
 
         let header_end = raw_response
             .windows(4)
@@ -453,10 +468,10 @@ async fn https_get_bytes(
         }
 
         if status_code == 404 {
-            return Err("Nenhum release publicado encontrado no GitHub ainda.".to_string());
+            return Err("Nenhum release publicado encontrado ainda.".to_string());
         }
         if !(200..300).contains(&status_code) {
-            return Err(format!("GitHub retornou status HTTP {status_code}."));
+            return Err(format!("Update retornou status HTTP {status_code}."));
         }
 
         return if is_chunked {
@@ -466,7 +481,7 @@ async fn https_get_bytes(
         };
     }
 
-    Err("Muitos redirecionamentos ao baixar atualização do GitHub.".to_string())
+    Err("Muitos redirecionamentos ao baixar atualização.".to_string())
 }
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, String> {
