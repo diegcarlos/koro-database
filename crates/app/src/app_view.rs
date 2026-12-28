@@ -216,6 +216,8 @@ pub struct RootView {
     transfer_form: TransferFormState,
     user_form: UserFormState,
     erd_drag: Option<ErdDragState>,
+    conn_drag_source: Option<Uuid>,
+    conn_drag_over: Option<Uuid>,
     prefs_ui: PreferencesUiState,
     persistence_status: SharedString,
 }
@@ -278,6 +280,8 @@ impl RootView {
             transfer_form: TransferFormState::default(),
             user_form: UserFormState::default(),
             erd_drag: None,
+            conn_drag_source: None,
+            conn_drag_over: None,
             prefs_ui: PreferencesUiState::default(),
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
@@ -3077,6 +3081,9 @@ impl RootView {
         if self.erd_drag.take().is_some() {
             changed = true;
         }
+        if self.conn_drag_source.take().is_some() | self.conn_drag_over.take().is_some() {
+            changed = true;
+        }
         if self.scrollbar_drag.take().is_some() {
             changed = true;
         }
@@ -4356,6 +4363,9 @@ impl RootView {
                         let is_connected = self.state.connected_ids.contains(&id);
                         let is_connecting = self.state.connecting_ids.contains(&id);
                         let is_fav = conn.favorite;
+                        let is_drag_source = self.conn_drag_source == Some(id);
+                        let is_drag_target = self.conn_drag_source.is_some_and(|s| s != id)
+                            && self.conn_drag_over == Some(id);
                         let roots = self
                             .state
                             .navigator_trees
@@ -4364,29 +4374,70 @@ impl RootView {
                             .unwrap_or_default();
 
                         div()
+                            .id(SharedString::from(format!("conn-card-{id}")))
+                            .w_full()
+                            .overflow_hidden()
                             .rounded(px(6.0))
                             .border_1()
-                            .border_color(if is_connected {
+                            .border_color(if is_drag_target || is_connected {
                                 palette.primary
                             } else {
                                 palette.border
                             })
-                            .bg(palette.background)
+                            .bg(if is_drag_target {
+                                palette.primary_tint(0.12)
+                            } else if is_drag_source {
+                                palette.primary_tint(0.06)
+                            } else {
+                                gpui::Hsla::from(palette.background)
+                            })
                             .p_2()
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.conn_drag_source = Some(id);
+                                    this.conn_drag_over = Some(id);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.conn_drag_source.is_some()
+                                    && this.conn_drag_over != Some(id)
+                                {
+                                    this.conn_drag_over = Some(id);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(src) = this.conn_drag_source.take() {
+                                        this.conn_drag_over = None;
+                                        if src != id && this.state.reorder_connection(src, id) {
+                                            this.persist_connections();
+                                        }
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                }),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .gap_1()
+                                    .min_w_0()
+                                    .cursor_grab()
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap_2()
+                                            .flex_1()
                                             .min_w_0()
                                             .child(
                                                 div()
@@ -4428,6 +4479,10 @@ impl RootView {
                                             .flex()
                                             .items_center()
                                             .gap_1()
+                                            .flex_shrink_0()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .child(
                                                 div()
                                                     .id(SharedString::from(format!("fav-{id}")))
@@ -4539,16 +4594,26 @@ impl RootView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(palette.text_secondary)
-                                    .child(conn.endpoint_label())
-                                    .child(if is_connecting {
-                                        "Conectando..."
-                                    } else if is_connected {
-                                        "Online"
-                                    } else {
-                                        "Offline"
-                                    }),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(conn.endpoint_label()),
+                                    )
+                                    .child(
+                                        div().flex_shrink_0().child(if is_connecting {
+                                            "Conectando..."
+                                        } else if is_connected {
+                                            "Online"
+                                        } else {
+                                            "Offline"
+                                        }),
+                                    ),
                             )
                             .when(is_connected && !roots.is_empty(), |s| {
                                 s.child(

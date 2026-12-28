@@ -357,6 +357,22 @@ impl AppState {
         }
     }
 
+    /// Reordena uma conexão movendo `source_id` para a posição de `target_id`.
+    pub fn reorder_connection(&mut self, source_id: Uuid, target_id: Uuid) -> bool {
+        if source_id == target_id {
+            return false;
+        }
+        let Some(from_idx) = self.connections.iter().position(|c| c.id == source_id) else {
+            return false;
+        };
+        let Some(to_idx) = self.connections.iter().position(|c| c.id == target_id) else {
+            return false;
+        };
+        let item = self.connections.remove(from_idx);
+        self.connections.insert(to_idx, item);
+        true
+    }
+
     /// Marca uma conexão como em processo de abertura.
     pub fn mark_connecting(&mut self, id: Uuid) {
         self.connecting_ids.insert(id);

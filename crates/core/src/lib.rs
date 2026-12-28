@@ -194,6 +194,10 @@ mod tests {
         assert_eq!(state.filtered_connections()[0].id, p2.id);
         state.set_navigator_filter(String::new());
 
+        assert!(state.reorder_connection(p2.id, p1_id));
+        assert_eq!(state.connections[0].id, p2.id);
+        assert_eq!(state.connections[1].id, p1_id);
+
         state.mark_connecting(p1_id);
         assert!(state.connecting_ids.contains(&p1_id));
         state.mark_connected(p1_id, "PostgreSQL 16".into());
