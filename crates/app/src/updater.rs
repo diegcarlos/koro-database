@@ -292,6 +292,9 @@ pub fn relaunch_updated_app(replaced_path: Option<&Path>) -> Result<(), String> 
     };
 
     std::process::Command::new(&exe_to_run)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| {
             format!(
@@ -299,7 +302,13 @@ pub fn relaunch_updated_app(replaced_path: Option<&Path>) -> Result<(), String> 
                 exe_to_run.display()
             )
         })?;
-    std::process::exit(0);
+    Ok(())
+}
+
+/// Indica se o arquivo aberto é um executável ou instalador que substitui a sessão atual.
+pub fn should_close_after_launch(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.ends_with(".appimage") || lower.ends_with(".exe") || lower.ends_with(".msi")
 }
 
 #[cfg(unix)]
@@ -318,6 +327,9 @@ fn launch_downloaded_file(path: &Path) -> Result<(), String> {
     {
         if path.extension().and_then(|e| e.to_str()) == Some("AppImage") {
             std::process::Command::new(path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .map_err(|e| e.to_string())?;
             return Ok(());

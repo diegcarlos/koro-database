@@ -9,6 +9,7 @@ use crate::components::{
 use crate::theme::ThemePalette;
 use crate::updater::{
     CURRENT_VERSION, InstallOutcome, ReleaseAsset, UpdateCheckOutcome, relaunch_updated_app,
+    should_close_after_launch,
 };
 
 impl RootView {
@@ -96,6 +97,23 @@ impl RootView {
                             "updater",
                             format!("Atualização baixada com sucesso: {asset_name}"),
                         );
+                        match &install_outcome {
+                            InstallOutcome::ReplacedNeedsRestart(path) => {
+                                if relaunch_updated_app(Some(path)).is_ok() {
+                                    this.persist_session();
+                                    cx.quit();
+                                    return;
+                                }
+                            }
+                            InstallOutcome::DownloadedAndLaunched(path)
+                                if should_close_after_launch(path) =>
+                            {
+                                this.persist_session();
+                                cx.quit();
+                                return;
+                            }
+                            _ => {}
+                        }
                         this.update_state = UpdateModalState::Installed(install_outcome);
                     }
                     Ok(Err(err)) => {
@@ -377,9 +395,16 @@ impl RootView {
                                             palette,
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Err(err) = relaunch_updated_app(Some(&path)) {
-                                                this.update_state = UpdateModalState::Error(err);
-                                                cx.notify();
+                                            match relaunch_updated_app(Some(&path)) {
+                                                Ok(()) => {
+                                                    this.persist_session();
+                                                    cx.quit();
+                                                }
+                                                Err(err) => {
+                                                    this.update_state =
+                                                        UpdateModalState::Error(err);
+                                                    cx.notify();
+                                                }
                                             }
                                         })),
                                     )
