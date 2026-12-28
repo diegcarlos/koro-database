@@ -41,17 +41,11 @@ impl SettingsStore for JsonSettingsStore {
         }
 
         let raw = fs::read_to_string(&self.path).map_err(|err| {
-            CoreError::Storage(format!(
-                "Falha ao ler {}: {err}",
-                self.path.display()
-            ))
+            CoreError::Storage(format!("Falha ao ler {}: {err}", self.path.display()))
         })?;
 
         let parsed: AppSettings = serde_json::from_str(&raw).map_err(|err| {
-            CoreError::Storage(format!(
-                "JSON inválido em {}: {err}",
-                self.path.display()
-            ))
+            CoreError::Storage(format!("JSON inválido em {}: {err}", self.path.display()))
         })?;
 
         Ok(parsed.sanitized())

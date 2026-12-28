@@ -63,7 +63,12 @@ pub fn section_card(
                     .child(title.into()),
             )
             .when_some(subtitle, |s, sub| {
-                s.child(div().text_xs().text_color(palette.text_secondary).child(sub))
+                s.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(sub),
+                )
             }),
     )
 }

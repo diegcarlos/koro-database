@@ -38,10 +38,7 @@ impl HistoryStore for JsonHistoryStore {
             CoreError::Storage(format!("Falha ao ler {}: {err}", self.path.display()))
         })?;
         let mut parsed: QueryHistoryConfig = serde_json::from_str(&raw).map_err(|err| {
-            CoreError::Storage(format!(
-                "JSON inválido em {}: {err}",
-                self.path.display()
-            ))
+            CoreError::Storage(format!("JSON inválido em {}: {err}", self.path.display()))
         })?;
         parsed.entries.truncate(MAX_QUERY_HISTORY);
         Ok(parsed)
@@ -58,9 +55,8 @@ impl HistoryStore for JsonHistoryStore {
         }
         let mut trimmed = config.clone();
         trimmed.entries.truncate(MAX_QUERY_HISTORY);
-        let payload = serde_json::to_string_pretty(&trimmed).map_err(|err| {
-            CoreError::Storage(format!("Falha ao serializar histórico: {err}"))
-        })?;
+        let payload = serde_json::to_string_pretty(&trimmed)
+            .map_err(|err| CoreError::Storage(format!("Falha ao serializar histórico: {err}")))?;
         let tmp_path = self.path.with_extension("json.tmp");
         fs::write(&tmp_path, payload).map_err(|err| {
             CoreError::Storage(format!(
@@ -69,10 +65,7 @@ impl HistoryStore for JsonHistoryStore {
             ))
         })?;
         fs::rename(&tmp_path, &self.path).map_err(|err| {
-            CoreError::Storage(format!(
-                "Falha ao atualizar {}: {err}",
-                self.path.display()
-            ))
+            CoreError::Storage(format!("Falha ao atualizar {}: {err}", self.path.display()))
         })?;
         Ok(())
     }

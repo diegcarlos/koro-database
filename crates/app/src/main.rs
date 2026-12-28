@@ -86,7 +86,10 @@ fn main() {
     registry.register(Arc::new(SqlServerDriver));
     registry.register(Arc::new(OracleDriver));
     let drivers = registry.list();
-    let bridge = Arc::new(AsyncBridge::new(Arc::new(registry), Arc::clone(&secret_store)));
+    let bridge = Arc::new(AsyncBridge::new(
+        Arc::new(registry),
+        Arc::clone(&secret_store),
+    ));
     let mut state = AppState::new(settings, drivers, connections_config, history_config);
 
     if restore_session {

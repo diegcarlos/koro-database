@@ -78,7 +78,9 @@ impl TableStructure {
 pub fn generate_create_table_ddl(spec: &TableStructure) -> Result<Vec<String>, CoreError> {
     let table_name = spec.table.trim();
     if table_name.is_empty() {
-        return Err(CoreError::Validation("O nome da tabela é obrigatório.".into()));
+        return Err(CoreError::Validation(
+            "O nome da tabela é obrigatório.".into(),
+        ));
     }
     if spec.columns.is_empty() {
         return Err(CoreError::Validation(
@@ -86,7 +88,11 @@ pub fn generate_create_table_ddl(spec: &TableStructure) -> Result<Vec<String>, C
         ));
     }
 
-    let qualified = format!("{}.{}", quote_pg_ident(&spec.schema), quote_pg_ident(table_name));
+    let qualified = format!(
+        "{}.{}",
+        quote_pg_ident(&spec.schema),
+        quote_pg_ident(table_name)
+    );
     let mut defs = Vec::new();
     let mut pk_cols = Vec::new();
 
@@ -96,7 +102,11 @@ pub fn generate_create_table_ddl(spec: &TableStructure) -> Result<Vec<String>, C
                 "Todas as colunas devem ter nome e tipo de dado.".into(),
             ));
         }
-        let mut line = format!("{} {}", quote_pg_ident(col.name.trim()), col.data_type.trim());
+        let mut line = format!(
+            "{} {}",
+            quote_pg_ident(col.name.trim()),
+            col.data_type.trim()
+        );
         if let Some(def) = &col.default_expr
             && !def.trim().is_empty()
         {
@@ -126,7 +136,10 @@ pub fn generate_create_table_ddl(spec: &TableStructure) -> Result<Vec<String>, C
         ));
     }
 
-    let mut statements = vec![format!("CREATE TABLE {qualified} (\n    {}\n)", defs.join(",\n    "))];
+    let mut statements = vec![format!(
+        "CREATE TABLE {qualified} (\n    {}\n)",
+        defs.join(",\n    ")
+    )];
     for idx in &spec.indexes {
         if !idx.name.trim().is_empty() && !idx.columns.is_empty() {
             let unique_kw = if idx.unique { "UNIQUE " } else { "" };

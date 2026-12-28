@@ -35,18 +35,34 @@ pub const IMPORT_BATCH_MAX: usize = 5000;
 
 /// Definições canônicas de atalhos configuráveis: `(action_id, label_pt, default_key)`.
 pub const KEYBINDING_DEFS: &[(&str, &str, &str)] = &[
-    ("toggle_command_palette", "Abrir Command Palette", "ctrl-shift-p"),
+    (
+        "toggle_command_palette",
+        "Abrir Command Palette",
+        "ctrl-shift-p",
+    ),
     ("open_preferences", "Abrir Preferências", "ctrl-,"),
     ("toggle_sidebar", "Alternar Database Navigator", "ctrl-b"),
     ("toggle_bottom_panel", "Alternar Painel Inferior", "ctrl-j"),
     ("toggle_theme", "Alternar Tema Claro/Escuro", "ctrl-shift-t"),
     ("new_sql_tab", "Nova aba SQL", "ctrl-t"),
     ("close_active_tab", "Fechar aba ativa", "ctrl-w"),
-    ("run_current_statement", "Executar instrução SQL", "ctrl-enter"),
-    ("run_full_script", "Executar script completo", "ctrl-shift-enter"),
+    (
+        "run_current_statement",
+        "Executar instrução SQL",
+        "ctrl-enter",
+    ),
+    (
+        "run_full_script",
+        "Executar script completo",
+        "ctrl-shift-enter",
+    ),
     ("format_sql", "Formatar SQL", "ctrl-shift-f"),
     ("toggle_comment", "Comentar/Descomentar linha", "ctrl-/"),
-    ("trigger_autocomplete", "Acionar Autocomplete SQL", "ctrl-space"),
+    (
+        "trigger_autocomplete",
+        "Acionar Autocomplete SQL",
+        "ctrl-space",
+    ),
     ("save_sql_script", "Salvar script SQL", "ctrl-s"),
     ("quit", "Encerrar aplicação", "ctrl-q"),
 ];

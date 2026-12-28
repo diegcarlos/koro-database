@@ -1,15 +1,14 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, MouseButton, MouseMoveEvent, SharedString, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, MouseButton, MouseMoveEvent, SharedString, div, prelude::*,
+    px,
 };
-use rust_dbeaver_core::{
-    BottomPanelTab, DriverKind, LogLevel, WorkspaceTab,
-};
+use rust_dbeaver_core::{BottomPanelTab, DriverKind, LogLevel, WorkspaceTab};
 use rust_dbeaver_sql::{
-    CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql,
-    line_col_to_byte_offset, should_auto_trigger, split_statements, statement_at_offset,
-    suggest_completions_for_dialect, toggle_line_comment, tokenize_line,
+    CompletionItem, CompletionKind, SqlDialect, TokenKind, format_sql, line_col_to_byte_offset,
+    should_auto_trigger, split_statements, statement_at_offset, suggest_completions_for_dialect,
+    toggle_line_comment, tokenize_line,
 };
 use rust_dbeaver_storage::save_sql_script;
 use uuid::Uuid;
@@ -296,7 +295,11 @@ impl RootView {
         self.refresh_autocomplete(false, cx);
     }
 
-    pub(crate) fn prefetch_catalog_for_connection(&mut self, conn_id: Uuid, cx: &mut Context<Self>) {
+    pub(crate) fn prefetch_catalog_for_connection(
+        &mut self,
+        conn_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self
             .state
             .connections
@@ -399,7 +402,6 @@ impl RootView {
         cx.notify();
     }
 
-
     pub(crate) fn save_active_sql_script(&mut self, cx: &mut Context<Self>) {
         let scripts_dir = self.scripts_dir.clone();
         let save_info = match self.state.tabs.get(self.state.active_tab) {
@@ -447,7 +449,6 @@ impl RootView {
         }
         cx.notify();
     }
-
 
     pub(crate) fn editor_text_origin_x(&self) -> f32 {
         let sidebar = if self.state.settings.layout.sidebar_visible {
@@ -968,7 +969,6 @@ impl RootView {
         cx.notify();
     }
 
-
     pub(crate) fn token_color(kind: TokenKind, palette: &ThemePalette) -> gpui::Rgba {
         match kind {
             TokenKind::Keyword => palette.primary,
@@ -980,7 +980,6 @@ impl RootView {
             _ => palette.text_primary,
         }
     }
-
 
     pub(crate) fn render_sql_editor(
         &self,
@@ -1606,5 +1605,4 @@ impl RootView {
                 )
             })
     }
-
 }

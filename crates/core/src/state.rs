@@ -17,9 +17,7 @@ use crate::settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN,
 };
-use crate::tools::{
-    ErdDiagram, ExecutionPlan, MonitoringSnapshot, RolesSnapshot, TransferReport,
-};
+use crate::tools::{ErdDiagram, ExecutionPlan, MonitoringSnapshot, RolesSnapshot, TransferReport};
 
 const MAX_CONNECTION_HISTORY: usize = 50;
 pub const MAX_QUERY_HISTORY: usize = 500;
@@ -625,7 +623,8 @@ impl AppState {
         table: String,
     ) -> usize {
         let title = format!("DDL {schema}.{table}");
-        let mut placeholder = TableStructure::new_empty(database.clone(), schema.clone(), table.clone());
+        let mut placeholder =
+            TableStructure::new_empty(database.clone(), schema.clone(), table.clone());
         placeholder.is_new = false;
         self.tabs.push(WorkspaceTab::TableStructure {
             id: Uuid::new_v4(),
@@ -652,7 +651,8 @@ impl AppState {
         schema: String,
     ) -> usize {
         let title = format!("Nova Tabela ({schema})");
-        let draft = TableStructure::new_empty(database.clone(), schema.clone(), "nova_tabela".into());
+        let draft =
+            TableStructure::new_empty(database.clone(), schema.clone(), "nova_tabela".into());
         self.tabs.push(WorkspaceTab::TableStructure {
             id: Uuid::new_v4(),
             title,
@@ -719,12 +719,7 @@ impl AppState {
     }
 
     /// Abre ou reutiliza a aba de ER Diagram para um schema específico.
-    pub fn open_erd_tab(
-        &mut self,
-        connection_id: Uuid,
-        database: String,
-        schema: String,
-    ) -> usize {
+    pub fn open_erd_tab(&mut self, connection_id: Uuid, database: String, schema: String) -> usize {
         if let Some(idx) = self.tabs.iter().position(|t| {
             matches!(
                 t,

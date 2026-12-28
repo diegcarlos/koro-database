@@ -152,11 +152,7 @@ pub async fn list_server_category(
 }
 
 /// Retorna as pastas lazy de objetos pertencentes a um schema.
-pub fn list_schema_folders(
-    connection_id: Uuid,
-    database: &str,
-    schema: &str,
-) -> Vec<MetadataNode> {
+pub fn list_schema_folders(connection_id: Uuid, database: &str, schema: &str) -> Vec<MetadataNode> {
     let categories = [
         MetadataNodeKind::Table,
         MetadataNodeKind::View,
@@ -222,7 +218,12 @@ pub async fn list_category_objects(
                 .into_iter()
                 .map(|row| {
                     let name: String = row.get(0);
-                    if matches!(kind, MetadataNodeKind::Table | MetadataNodeKind::View | MetadataNodeKind::MaterializedView) {
+                    if matches!(
+                        kind,
+                        MetadataNodeKind::Table
+                            | MetadataNodeKind::View
+                            | MetadataNodeKind::MaterializedView
+                    ) {
                         MetadataNode::branch(
                             connection_id,
                             format!("db:{database}/sch:{schema}/{kind:?}:{name}"),
@@ -476,7 +477,10 @@ pub async fn fetch_table_column_types(
         .await
         .map_err(map_pg_error)?;
 
-    Ok(rows.into_iter().map(|row| (row.get(0), row.get(1))).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 /// Carrega a estrutura completa de uma tabela (colunas, PK, FKs, índices e constraints).

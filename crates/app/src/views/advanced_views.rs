@@ -1,25 +1,18 @@
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, ClipboardItem, Context, MouseButton, SharedString, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, MouseButton, SharedString, div, prelude::*, px};
 use rust_dbeaver_core::{
-    BottomPanelTab,
-    ExecutionPlanNode, LogLevel, QueryResultSet, TransferExportOptions, TransferFormat, TransferMode,
-    TransferReport, WorkspaceTab, auto_layout_erd, build_import_insert_statements, export_erd_mermaid, export_result_set, generate_create_role_sql, generate_drop_role_sql,
-    generate_grant_sql, generate_revoke_sql, parse_csv_rows, parse_json_rows,
+    BottomPanelTab, ExecutionPlanNode, LogLevel, QueryResultSet, TransferExportOptions,
+    TransferFormat, TransferMode, TransferReport, WorkspaceTab, auto_layout_erd,
+    build_import_insert_statements, export_erd_mermaid, export_result_set,
+    generate_create_role_sql, generate_drop_role_sql, generate_grant_sql, generate_revoke_sql,
+    parse_csv_rows, parse_json_rows,
 };
-use rust_dbeaver_sql::{
-    line_col_to_byte_offset, statement_at_offset,
-};
-use rust_dbeaver_storage::{
-    read_transfer_file, write_transfer_file,
-};
+use rust_dbeaver_sql::{line_col_to_byte_offset, statement_at_offset};
+use rust_dbeaver_storage::{read_transfer_file, write_transfer_file};
 use uuid::Uuid;
 
-use crate::advanced_tools::{
-    ErdDragState, MonitoringSubTab, TransferField, UserField,
-};
+use crate::advanced_tools::{ErdDragState, MonitoringSubTab, TransferField, UserField};
 use crate::app_view::RootView;
 use crate::assets::{IconName, icon};
 use crate::structure_editor::DestructiveConfirmState;
@@ -109,12 +102,22 @@ impl RootView {
     }
 
     /// Abre ou atualiza a aba de Monitoramento para a conexão indicada.
-    pub(crate) fn open_monitoring(&mut self, conn_id: Uuid, conn_name: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_monitoring(
+        &mut self,
+        conn_id: Uuid,
+        conn_name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let tab_idx = self.state.open_monitoring_tab(conn_id, conn_name);
         self.refresh_monitoring_tab(tab_idx, conn_id, cx);
     }
 
-    pub(crate) fn refresh_monitoring_tab(&mut self, tab_idx: usize, conn_id: Uuid, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_monitoring_tab(
+        &mut self,
+        tab_idx: usize,
+        conn_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(WorkspaceTab::Monitoring { loading, error, .. }) =
             self.state.tabs.get_mut(tab_idx)
         {
@@ -520,12 +523,22 @@ impl RootView {
     }
 
     /// Abre ou atualiza a aba de gerenciamento de Usuários, Roles e Grants.
-    pub(crate) fn open_user_manager(&mut self, conn_id: Uuid, conn_name: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_user_manager(
+        &mut self,
+        conn_id: Uuid,
+        conn_name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let tab_idx = self.state.open_user_manager_tab(conn_id, conn_name);
         self.refresh_user_manager_tab(tab_idx, conn_id, cx);
     }
 
-    pub(crate) fn refresh_user_manager_tab(&mut self, tab_idx: usize, conn_id: Uuid, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_user_manager_tab(
+        &mut self,
+        tab_idx: usize,
+        conn_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(WorkspaceTab::UserManager { loading, error, .. }) =
             self.state.tabs.get_mut(tab_idx)
         {
@@ -565,7 +578,13 @@ impl RootView {
         .detach();
     }
 
-    pub(crate) fn run_role_sql(&mut self, tab_idx: usize, conn_id: Uuid, sql: String, cx: &mut Context<Self>) {
+    pub(crate) fn run_role_sql(
+        &mut self,
+        tab_idx: usize,
+        conn_id: Uuid,
+        sql: String,
+        cx: &mut Context<Self>,
+    ) {
         let rx = self.bridge.execute_query(conn_id, sql.clone(), 10);
         self.state.push_log(LogLevel::Info, "roles", sql);
         cx.notify();
@@ -1218,7 +1237,11 @@ impl RootView {
             .into_any_element()
     }
 
-    pub(crate) fn render_erd_tab(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_erd_tab(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tab_idx = self.state.active_tab;
         let Some(WorkspaceTab::ErDiagram {
             connection_id,
@@ -2414,4 +2437,3 @@ impl RootView {
 // ---------------------------------------------------------------------------
 // Fase 7 — Preferências por Categoria e Atalhos Configuráveis
 // ---------------------------------------------------------------------------
-

@@ -33,7 +33,9 @@ fn bind_dynamic<A: Action>(
 ) {
     match KeyBinding::load(keystrokes, Box::new(action), None, false, None, cx) {
         Ok(binding) => out.push(binding),
-        Err(err) => warnings.push(format!("Atalho inválido para '{label}' ('{keystrokes}'): {err}")),
+        Err(err) => warnings.push(format!(
+            "Atalho inválido para '{label}' ('{keystrokes}'): {err}"
+        )),
     }
 }
 

@@ -144,7 +144,11 @@ fn query_rows_sync(
                 .collect();
         }
         if rows.len() < max_rows {
-            let values = row.cols.iter().map(|c| sql_type_to_cell(&c.value)).collect();
+            let values = row
+                .cols
+                .iter()
+                .map(|c| sql_type_to_cell(&c.value))
+                .collect();
             rows.push(values);
         } else {
             truncated = true;
@@ -162,13 +166,18 @@ fn query_rows_sync(
     })
 }
 
-fn fetch_names_sync(conn: &mut Connection<RustFbClient>, sql: &str) -> Result<Vec<String>, CoreError> {
+fn fetch_names_sync(
+    conn: &mut Connection<RustFbClient>,
+    sql: &str,
+) -> Result<Vec<String>, CoreError> {
     let rs = query_rows_sync(conn, sql, 10_000)?;
     Ok(rs
         .rows
         .into_iter()
         .filter_map(|r| {
-            r.into_iter().next().map(|v| v.display_text().trim().to_string())
+            r.into_iter()
+                .next()
+                .map(|v| v.display_text().trim().to_string())
         })
         .filter(|s| !s.is_empty())
         .collect())
@@ -205,9 +214,9 @@ impl FirebirdSession {
     {
         let conn = Arc::clone(&self.conn);
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn
-                .lock()
-                .map_err(|_| CoreError::Connection("Firebird: mutex da sessão corrompido.".into()))?;
+            let mut guard = conn.lock().map_err(|_| {
+                CoreError::Connection("Firebird: mutex da sessão corrompido.".into())
+            })?;
             f(&mut guard)
         })
         .await
@@ -588,7 +597,9 @@ impl DatabaseSession for FirebirdSession {
                 _ => String::new(),
             };
 
-            let sql = format!("SELECT FIRST {first} SKIP {skip} * FROM {tbl}{where_clause}{order_clause}");
+            let sql = format!(
+                "SELECT FIRST {first} SKIP {skip} * FROM {tbl}{where_clause}{order_clause}"
+            );
             let mut result_set = query_rows_sync(conn, &sql, first)?;
             let has_more = result_set.rows.len() > req.page_size;
             if has_more {
@@ -917,10 +928,19 @@ impl DatabaseSession for FirebirdSession {
                     };
                     sessions.push(ActiveSessionInfo {
                         pid,
-                        user: r.get(1).map(|v| v.display_text().trim().to_string()).unwrap_or_default(),
+                        user: r
+                            .get(1)
+                            .map(|v| v.display_text().trim().to_string())
+                            .unwrap_or_default(),
                         database: String::new(),
-                        client_addr: r.get(2).map(|v| v.display_text().trim().to_string()).unwrap_or_default(),
-                        state: r.get(3).map(|v| v.display_text().trim().to_string()).unwrap_or_default(),
+                        client_addr: r
+                            .get(2)
+                            .map(|v| v.display_text().trim().to_string())
+                            .unwrap_or_default(),
+                        state: r
+                            .get(3)
+                            .map(|v| v.display_text().trim().to_string())
+                            .unwrap_or_default(),
                         wait_event: String::new(),
                         duration_ms: 0,
                         query: String::new(),
@@ -1013,7 +1033,9 @@ impl DatabaseDriver for FirebirdDriver {
             Ok::<_, CoreError>((conn, version))
         })
         .await
-        .map_err(|e| CoreError::Connection(format!("Firebird: falha na tarefa assíncrona: {e}")))??;
+        .map_err(|e| {
+            CoreError::Connection(format!("Firebird: falha na tarefa assíncrona: {e}"))
+        })??;
 
         Ok(Arc::new(FirebirdSession {
             profile: profile.clone(),
@@ -1032,7 +1054,9 @@ mod tests {
     fn registers_firebird_driver_with_expected_defaults() {
         let mut registry = DriverRegistry::new();
         registry.register(Arc::new(FirebirdDriver));
-        let driver = registry.get("firebird").expect("driver firebird registrado");
+        let driver = registry
+            .get("firebird")
+            .expect("driver firebird registrado");
         assert_eq!(driver.kind(), DriverKind::Firebird);
         assert_eq!(driver.default_port(), Some(3050));
         assert!(!driver.capabilities().supports_schemas);

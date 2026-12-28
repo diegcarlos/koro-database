@@ -60,10 +60,7 @@ fn parse_pg_plan_node(value: &Value) -> Result<ExecutionPlanNode, CoreError> {
         .get("Startup Cost")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    let total_cost = obj
-        .get("Total Cost")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
+    let total_cost = obj.get("Total Cost").and_then(Value::as_f64).unwrap_or(0.0);
     let plan_rows = obj.get("Plan Rows").and_then(Value::as_f64).unwrap_or(0.0);
     let actual_time_ms = obj.get("Actual Total Time").and_then(Value::as_f64);
     let actual_rows = obj.get("Actual Rows").and_then(Value::as_f64);
@@ -111,7 +108,9 @@ pub fn parse_postgres_explain_json(
         .as_array()
         .and_then(|arr| arr.first())
         .and_then(Value::as_object)
-        .ok_or_else(|| CoreError::Metadata("Formato inesperado no retorno JSON do EXPLAIN.".into()))?;
+        .ok_or_else(|| {
+            CoreError::Metadata("Formato inesperado no retorno JSON do EXPLAIN.".into())
+        })?;
 
     let planning_time_ms = first.get("Planning Time").and_then(Value::as_f64);
     let execution_time_ms = first.get("Execution Time").and_then(Value::as_f64);
@@ -342,13 +341,8 @@ pub enum TransferFormat {
 
 impl TransferFormat {
     /// Lista ordenada de todos os formatos suportados.
-    pub const ALL: &'static [TransferFormat] = &[
-        Self::Csv,
-        Self::Json,
-        Self::Sql,
-        Self::Xml,
-        Self::Txt,
-    ];
+    pub const ALL: &'static [TransferFormat] =
+        &[Self::Csv, Self::Json, Self::Sql, Self::Xml, Self::Txt];
 
     /// Rótulo exibido na interface.
     pub fn label(self) -> &'static str {
@@ -412,7 +406,10 @@ pub struct TransferReport {
 }
 
 fn escape_csv_field(value: &str, delimiter: char) -> String {
-    if value.contains(delimiter) || value.contains('"') || value.contains('\n') || value.contains('\r')
+    if value.contains(delimiter)
+        || value.contains('"')
+        || value.contains('\n')
+        || value.contains('\r')
     {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
@@ -656,9 +653,9 @@ pub fn parse_json_rows(content: &str) -> Result<(Vec<String>, Vec<Vec<String>>),
     let value: Value = serde_json::from_str(content)
         .map_err(|e| CoreError::Validation(format!("JSON inválido para importação: {e}")))?;
 
-    let arr = value
-        .as_array()
-        .ok_or_else(|| CoreError::Validation("O JSON de importação deve ser um array de objetos.".into()))?;
+    let arr = value.as_array().ok_or_else(|| {
+        CoreError::Validation("O JSON de importação deve ser um array de objetos.".into())
+    })?;
 
     let mut columns_set = BTreeSet::new();
     let mut columns = Vec::new();
@@ -716,7 +713,11 @@ pub fn build_import_insert_statements(
     let fq_table = if schema.trim().is_empty() {
         quote_pg_ident(table.trim())
     } else {
-        format!("{}.{}", quote_pg_ident(schema.trim()), quote_pg_ident(table.trim()))
+        format!(
+            "{}.{}",
+            quote_pg_ident(schema.trim()),
+            quote_pg_ident(table.trim())
+        )
     };
     let col_list = columns
         .iter()
@@ -797,12 +798,14 @@ pub fn generate_create_role_sql(
     }
     let mut opts = Vec::new();
     opts.push(if login { "LOGIN" } else { "NOLOGIN" }.to_string());
-    opts.push(if superuser {
-        "SUPERUSER"
-    } else {
-        "NOSUPERUSER"
-    }
-    .to_string());
+    opts.push(
+        if superuser {
+            "SUPERUSER"
+        } else {
+            "NOSUPERUSER"
+        }
+        .to_string(),
+    );
     opts.push(if createdb { "CREATEDB" } else { "NOCREATEDB" }.to_string());
 
     if let Some(pw) = password {
@@ -830,7 +833,16 @@ pub fn generate_drop_role_sql(name: &str) -> Result<String, CoreError> {
 
 fn validate_privilege(privilege: &str) -> Result<String, CoreError> {
     let upper = privilege.trim().to_ascii_uppercase();
-    let allowed = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "ALL"];
+    let allowed = [
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "TRUNCATE",
+        "REFERENCES",
+        "TRIGGER",
+        "ALL",
+    ];
     if !allowed.contains(&upper.as_str()) {
         return Err(CoreError::Validation(format!(
             "Privilégio inválido: '{privilege}'. Use SELECT, INSERT, UPDATE, DELETE ou ALL."

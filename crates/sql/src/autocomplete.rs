@@ -93,8 +93,20 @@ pub fn should_auto_trigger(sql: &str, byte_offset: usize) -> bool {
         if let Some(word) = previous_word(without_quote) {
             return matches!(
                 word.as_str(),
-                "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" | "TRUNCATE" | "SELECT" | "WHERE"
-                    | "AND" | "OR" | "ON" | "SET" | "HAVING" | "BY"
+                "FROM"
+                    | "JOIN"
+                    | "INTO"
+                    | "UPDATE"
+                    | "TABLE"
+                    | "TRUNCATE"
+                    | "SELECT"
+                    | "WHERE"
+                    | "AND"
+                    | "OR"
+                    | "ON"
+                    | "SET"
+                    | "HAVING"
+                    | "BY"
             );
         }
     }
@@ -202,7 +214,11 @@ pub fn suggest_completions_for_dialect(
             }
         }
         for (c, ty) in &catalog.columns {
-            out.push(CompletionItem::simple(c.clone(), CompletionKind::Column, ty.clone()));
+            out.push(CompletionItem::simple(
+                c.clone(),
+                CompletionKind::Column,
+                ty.clone(),
+            ));
         }
     };
     let push_functions = |out: &mut Vec<CompletionItem>| {
@@ -262,7 +278,11 @@ pub fn suggest_completions_for_dialect(
                 "AS", "DISTINCT", "FROM", "WHERE", "AND", "OR", "ASC", "DESC", "CASE", "WHEN",
                 "THEN", "ELSE", "END", "IS", "NOT", "NULL", "IN", "LIKE",
             ] {
-                candidates.push(CompletionItem::simple(kw, CompletionKind::Keyword, "Keyword"));
+                candidates.push(CompletionItem::simple(
+                    kw,
+                    CompletionKind::Keyword,
+                    "Keyword",
+                ));
             }
             if dialect == SqlDialect::PostgreSql {
                 candidates.push(CompletionItem::simple(
@@ -382,8 +402,7 @@ fn previous_word(before_prefix: &str) -> Option<String> {
 }
 
 fn clean_ident_token(raw: &str) -> String {
-    let unquoted = raw
-        .trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']');
+    let unquoted = raw.trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']');
     let last = unquoted.rsplit('.').next().unwrap_or(unquoted);
     last.trim_matches(|c: char| c == '"' || c == '`' || c == '[' || c == ']')
         .to_ascii_lowercase()
@@ -397,8 +416,8 @@ fn extract_table_aliases(sql: &str) -> BTreeMap<String, String> {
         .collect();
     let reserved = [
         "WHERE", "ON", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "GROUP",
-        "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "SET", "VALUES", "INTO", "SELECT",
-        "FETCH", "FOR",
+        "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "SET", "VALUES", "INTO", "SELECT", "FETCH",
+        "FOR",
     ];
     let mut i = 0;
     while i + 1 < tokens.len() {
@@ -475,28 +494,74 @@ fn is_inside_string_or_line_comment(before: &str) -> bool {
 fn dialect_keywords(dialect: SqlDialect) -> &'static [&'static str] {
     match dialect {
         SqlDialect::PostgreSql => &[
-            "ILIKE", "RETURNING", "JSONB", "SERIAL", "BIGSERIAL", "EXPLAIN ANALYZE", "CONFLICT",
-            "DO NOTHING", "LATERAL", "FILTER", "MATERIALIZED",
+            "ILIKE",
+            "RETURNING",
+            "JSONB",
+            "SERIAL",
+            "BIGSERIAL",
+            "EXPLAIN ANALYZE",
+            "CONFLICT",
+            "DO NOTHING",
+            "LATERAL",
+            "FILTER",
+            "MATERIALIZED",
         ],
         SqlDialect::MySql => &[
-            "AUTO_INCREMENT", "SHOW TABLES", "SHOW DATABASES", "DESCRIBE", "ENGINE", "USE",
-            "IF EXISTS", "ON DUPLICATE KEY", "REPLACE INTO",
+            "AUTO_INCREMENT",
+            "SHOW TABLES",
+            "SHOW DATABASES",
+            "DESCRIBE",
+            "ENGINE",
+            "USE",
+            "IF EXISTS",
+            "ON DUPLICATE KEY",
+            "REPLACE INTO",
         ],
         SqlDialect::Sqlite => &[
-            "PRAGMA", "AUTOINCREMENT", "WITHOUT ROWID", "VACUUM", "ATTACH", "INDEXED BY",
+            "PRAGMA",
+            "AUTOINCREMENT",
+            "WITHOUT ROWID",
+            "VACUUM",
+            "ATTACH",
+            "INDEXED BY",
             "EXPLAIN QUERY PLAN",
         ],
         SqlDialect::Firebird => &[
-            "FIRST", "SKIP", "RETURNING", "ROWS", "GENERATOR", "SEQUENCE", "EXECUTE BLOCK",
-            "RDB$DATABASE", "GEN_ID",
+            "FIRST",
+            "SKIP",
+            "RETURNING",
+            "ROWS",
+            "GENERATOR",
+            "SEQUENCE",
+            "EXECUTE BLOCK",
+            "RDB$DATABASE",
+            "GEN_ID",
         ],
         SqlDialect::SqlServer => &[
-            "TOP", "NOLOCK", "OUTPUT", "IDENTITY", "NVARCHAR", "GO", "FETCH NEXT", "ROWS ONLY",
-            "MERGE", "OUTER APPLY", "CROSS APPLY",
+            "TOP",
+            "NOLOCK",
+            "OUTPUT",
+            "IDENTITY",
+            "NVARCHAR",
+            "GO",
+            "FETCH NEXT",
+            "ROWS ONLY",
+            "MERGE",
+            "OUTER APPLY",
+            "CROSS APPLY",
         ],
         SqlDialect::Oracle => &[
-            "ROWNUM", "DUAL", "SYSDATE", "FETCH FIRST", "ROWS ONLY", "MERGE", "MINUS",
-            "CONNECT BY", "START WITH", "NVL", "EXPLAIN PLAN FOR",
+            "ROWNUM",
+            "DUAL",
+            "SYSDATE",
+            "FETCH FIRST",
+            "ROWS ONLY",
+            "MERGE",
+            "MINUS",
+            "CONNECT BY",
+            "START WITH",
+            "NVL",
+            "EXPLAIN PLAN FOR",
         ],
         SqlDialect::Generic => &[],
     }
@@ -505,23 +570,59 @@ fn dialect_keywords(dialect: SqlDialect) -> &'static [&'static str] {
 fn dialect_functions(dialect: SqlDialect) -> &'static [&'static str] {
     match dialect {
         SqlDialect::PostgreSql => &[
-            "DATE_TRUNC", "TO_CHAR", "STRING_AGG", "JSONB_BUILD_OBJECT", "UNNEST", "GENERATE_SERIES",
-            "AGE", "REGEXP_REPLACE",
+            "DATE_TRUNC",
+            "TO_CHAR",
+            "STRING_AGG",
+            "JSONB_BUILD_OBJECT",
+            "UNNEST",
+            "GENERATE_SERIES",
+            "AGE",
+            "REGEXP_REPLACE",
         ],
         SqlDialect::MySql => &[
-            "IFNULL", "GROUP_CONCAT", "DATE_FORMAT", "NOW", "CURDATE", "LAST_INSERT_ID", "JSON_EXTRACT",
+            "IFNULL",
+            "GROUP_CONCAT",
+            "DATE_FORMAT",
+            "NOW",
+            "CURDATE",
+            "LAST_INSERT_ID",
+            "JSON_EXTRACT",
         ],
         SqlDialect::Sqlite => &[
-            "IFNULL", "TYPEOF", "STRFTIME", "LAST_INSERT_ROWID", "PRINTF", "GROUP_CONCAT",
+            "IFNULL",
+            "TYPEOF",
+            "STRFTIME",
+            "LAST_INSERT_ROWID",
+            "PRINTF",
+            "GROUP_CONCAT",
         ],
         SqlDialect::Firebird => &[
-            "GEN_ID", "LIST", "DATEADD", "DATEDIFF", "EXTRACT", "RDB$GET_CONTEXT",
+            "GEN_ID",
+            "LIST",
+            "DATEADD",
+            "DATEDIFF",
+            "EXTRACT",
+            "RDB$GET_CONTEXT",
         ],
         SqlDialect::SqlServer => &[
-            "GETDATE", "SYSDATETIME", "ISNULL", "DATEADD", "DATEDIFF", "NEWID", "FORMAT", "STRING_AGG",
+            "GETDATE",
+            "SYSDATETIME",
+            "ISNULL",
+            "DATEADD",
+            "DATEDIFF",
+            "NEWID",
+            "FORMAT",
+            "STRING_AGG",
         ],
         SqlDialect::Oracle => &[
-            "NVL", "NVL2", "DECODE", "TO_DATE", "TO_CHAR", "LISTAGG", "TRUNC", "SYSTIMESTAMP",
+            "NVL",
+            "NVL2",
+            "DECODE",
+            "TO_DATE",
+            "TO_CHAR",
+            "LISTAGG",
+            "TRUNC",
+            "SYSTIMESTAMP",
         ],
         SqlDialect::Generic => &[],
     }
@@ -530,15 +631,31 @@ fn dialect_functions(dialect: SqlDialect) -> &'static [&'static str] {
 fn dialect_snippets(dialect: SqlDialect) -> &'static [(&'static str, &'static str, &'static str)] {
     match dialect {
         SqlDialect::Firebird => &[
-            ("SELECT FIRST 100", "SELECT FIRST 100 * FROM ", "Firebird · Paginação"),
-            ("SELECT COUNT(*)", "SELECT COUNT(*) FROM ", "Contar registros"),
+            (
+                "SELECT FIRST 100",
+                "SELECT FIRST 100 * FROM ",
+                "Firebird · Paginação",
+            ),
+            (
+                "SELECT COUNT(*)",
+                "SELECT COUNT(*) FROM ",
+                "Contar registros",
+            ),
             ("INSERT INTO", "INSERT INTO  () VALUES ();", "Inserir linha"),
             ("UPDATE SET", "UPDATE  SET  WHERE ;", "Atualizar linha"),
             ("DELETE FROM", "DELETE FROM  WHERE ;", "Excluir linha"),
         ],
         SqlDialect::SqlServer => &[
-            ("SELECT TOP 100", "SELECT TOP 100 * FROM ", "SQL Server · Paginação"),
-            ("SELECT COUNT(*)", "SELECT COUNT(*) FROM ", "Contar registros"),
+            (
+                "SELECT TOP 100",
+                "SELECT TOP 100 * FROM ",
+                "SQL Server · Paginação",
+            ),
+            (
+                "SELECT COUNT(*)",
+                "SELECT COUNT(*) FROM ",
+                "Contar registros",
+            ),
             ("INSERT INTO", "INSERT INTO  () VALUES ();", "Inserir linha"),
             ("UPDATE SET", "UPDATE  SET  WHERE ;", "Atualizar linha"),
             ("DELETE FROM", "DELETE FROM  WHERE ;", "Excluir linha"),
@@ -549,14 +666,30 @@ fn dialect_snippets(dialect: SqlDialect) -> &'static [(&'static str, &'static st
                 "SELECT * FROM  FETCH FIRST 100 ROWS ONLY;",
                 "Oracle · Paginação",
             ),
-            ("SELECT SYSDATE FROM DUAL", "SELECT SYSDATE FROM DUAL;", "Oracle · Data atual"),
-            ("SELECT COUNT(*)", "SELECT COUNT(*) FROM ", "Contar registros"),
+            (
+                "SELECT SYSDATE FROM DUAL",
+                "SELECT SYSDATE FROM DUAL;",
+                "Oracle · Data atual",
+            ),
+            (
+                "SELECT COUNT(*)",
+                "SELECT COUNT(*) FROM ",
+                "Contar registros",
+            ),
             ("INSERT INTO", "INSERT INTO  () VALUES ();", "Inserir linha"),
             ("UPDATE SET", "UPDATE  SET  WHERE ;", "Atualizar linha"),
         ],
         _ => &[
-            ("SELECT * FROM", "SELECT * FROM  LIMIT 100;", "Consultar registros"),
-            ("SELECT COUNT(*)", "SELECT COUNT(*) FROM ", "Contar registros"),
+            (
+                "SELECT * FROM",
+                "SELECT * FROM  LIMIT 100;",
+                "Consultar registros",
+            ),
+            (
+                "SELECT COUNT(*)",
+                "SELECT COUNT(*) FROM ",
+                "Contar registros",
+            ),
             ("INSERT INTO", "INSERT INTO  () VALUES ();", "Inserir linha"),
             ("UPDATE SET", "UPDATE  SET  WHERE ;", "Atualizar linha"),
             ("DELETE FROM", "DELETE FROM  WHERE ;", "Excluir linha"),

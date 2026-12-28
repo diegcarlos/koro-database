@@ -130,7 +130,9 @@ pub fn catalog_hints_from_erd(erd: &ErdDiagram) -> CatalogHints {
         }
         let tbl_key = tbl.name.to_ascii_lowercase();
         for col in &tbl.columns {
-            hints.columns.push((col.name.clone(), col.data_type.clone()));
+            hints
+                .columns
+                .push((col.name.clone(), col.data_type.clone()));
             hints
                 .table_columns
                 .entry(tbl_key.clone())
@@ -213,9 +215,7 @@ fn visit_node(
             hints.schemas.push(node.name.clone());
             next_schema = Some(node.name.as_str());
         }
-        MetadataNodeKind::Table
-        | MetadataNodeKind::View
-        | MetadataNodeKind::MaterializedView => {
+        MetadataNodeKind::Table | MetadataNodeKind::View | MetadataNodeKind::MaterializedView => {
             hints.tables.push(node.name.clone());
             if let Some(sch) = current_schema.or(node.schema.as_deref()) {
                 hints
@@ -693,7 +693,9 @@ mod tests {
         content = snap2.content;
         assert_eq!(content, "SELECT 1");
 
-        let redo1 = hist.redo(tab_id, &content, snap2.cursor_line, snap2.cursor_col).unwrap();
+        let redo1 = hist
+            .redo(tab_id, &content, snap2.cursor_line, snap2.cursor_col)
+            .unwrap();
         assert_eq!(redo1.content, "SELECT 1\nSELECT 2");
     }
 }

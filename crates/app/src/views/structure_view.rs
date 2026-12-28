@@ -1,14 +1,9 @@
-
-use gpui::{
-    ClipboardItem, Context, SharedString, div, prelude::*, px,
-};
+use gpui::{ClipboardItem, Context, SharedString, div, prelude::*, px};
 use rust_dbeaver_core::{
     BottomPanelTab, ColumnSpec, IndexSpec, LogLevel, WorkspaceTab, generate_alter_table_ddl,
     generate_create_table_ddl, generate_drop_table_ddl,
 };
-use rust_dbeaver_sql::{
-    SqlDialect, tokenize_line,
-};
+use rust_dbeaver_sql::{SqlDialect, tokenize_line};
 use uuid::Uuid;
 
 use crate::app_view::RootView;
@@ -318,7 +313,6 @@ impl RootView {
             cx.notify();
         }
     }
-
 
     pub(crate) fn render_destructive_confirm_modal(
         &self,
@@ -1223,5 +1217,4 @@ impl RootView {
             )
             .into_any_element()
     }
-
 }

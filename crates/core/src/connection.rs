@@ -188,14 +188,32 @@ impl ConnectionProfile {
     /// Cria um perfil com valores padrão apropriados para o SGBD selecionado.
     pub fn new_for_driver(driver: DriverKind) -> Self {
         let (name, host, port, database, username) = match driver {
-            DriverKind::PostgreSql => ("PostgreSQL Local", "127.0.0.1", Some(5432), "postgres", "postgres"),
+            DriverKind::PostgreSql => (
+                "PostgreSQL Local",
+                "127.0.0.1",
+                Some(5432),
+                "postgres",
+                "postgres",
+            ),
             DriverKind::MySql => ("MySQL Local", "127.0.0.1", Some(3306), "", "root"),
             DriverKind::MariaDb => ("MariaDB Local", "127.0.0.1", Some(3306), "", "root"),
             DriverKind::Sqlite => ("SQLite Local", "", None, "local.db", ""),
-            DriverKind::Firebird => ("Firebird Local", "127.0.0.1", Some(3050), "/var/lib/firebird/data/app.fdb", "SYSDBA"),
+            DriverKind::Firebird => (
+                "Firebird Local",
+                "127.0.0.1",
+                Some(3050),
+                "/var/lib/firebird/data/app.fdb",
+                "SYSDBA",
+            ),
             DriverKind::SqlServer => ("SQL Server Local", "127.0.0.1", Some(1433), "master", "sa"),
             DriverKind::Oracle => ("Oracle Local", "127.0.0.1", Some(1521), "XEPDB1", "system"),
-            DriverKind::CockroachDb => ("CockroachDB Local", "127.0.0.1", Some(26257), "defaultdb", "root"),
+            DriverKind::CockroachDb => (
+                "CockroachDB Local",
+                "127.0.0.1",
+                Some(26257),
+                "defaultdb",
+                "root",
+            ),
             DriverKind::DuckDb => ("DuckDB Local", "", None, "local.duckdb", ""),
             DriverKind::H2 => ("H2 Local", "127.0.0.1", Some(9092), "test", "sa"),
         };

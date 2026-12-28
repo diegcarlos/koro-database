@@ -1,10 +1,5 @@
-
-use gpui::{
-    AnyElement, Context, SharedString, div, prelude::*, px,
-};
-use rust_dbeaver_core::{
-    BottomPanelTab, KEYBINDING_DEFS, LogLevel, SslMode, ThemeMode,
-};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use rust_dbeaver_core::{BottomPanelTab, KEYBINDING_DEFS, LogLevel, SslMode, ThemeMode};
 use rust_dbeaver_storage::SessionStore;
 
 use crate::actions::register_keybindings;

@@ -15,8 +15,8 @@ use rust_dbeaver_core::{
     ActiveSessionInfo, CellValue, ColumnInfo, ColumnSpec, ConnectionProfile, ConnectionTestResult,
     ConstraintSpec, CoreError, DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind,
     ErdColumnInfo, ErdDiagram, ErdRelation, ErdTableNode, ForeignKeySpec, IndexSpec, MetadataNode,
-    MetadataNodeKind, MetadataPath, MonitoringSnapshot, QueryResultSet, SslMode,
-    TablePageRequest, TablePageResult, TableStructure, auto_layout_erd,
+    MetadataNodeKind, MetadataPath, MonitoringSnapshot, QueryResultSet, SslMode, TablePageRequest,
+    TablePageResult, TableStructure, auto_layout_erd,
 };
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem, Row};
 use tokio::net::TcpStream;
@@ -81,11 +81,19 @@ fn time_to_nanos(increments: u64, scale: u8) -> u64 {
 
 fn column_data_to_cell(data: &ColumnData<'_>) -> CellValue {
     match data {
-        ColumnData::U8(v) => v.map(|n| CellValue::Int(i64::from(n))).unwrap_or(CellValue::Null),
-        ColumnData::I16(v) => v.map(|n| CellValue::Int(i64::from(n))).unwrap_or(CellValue::Null),
-        ColumnData::I32(v) => v.map(|n| CellValue::Int(i64::from(n))).unwrap_or(CellValue::Null),
+        ColumnData::U8(v) => v
+            .map(|n| CellValue::Int(i64::from(n)))
+            .unwrap_or(CellValue::Null),
+        ColumnData::I16(v) => v
+            .map(|n| CellValue::Int(i64::from(n)))
+            .unwrap_or(CellValue::Null),
+        ColumnData::I32(v) => v
+            .map(|n| CellValue::Int(i64::from(n)))
+            .unwrap_or(CellValue::Null),
         ColumnData::I64(v) => v.map(CellValue::Int).unwrap_or(CellValue::Null),
-        ColumnData::F32(v) => v.map(|n| CellValue::Float(f64::from(n))).unwrap_or(CellValue::Null),
+        ColumnData::F32(v) => v
+            .map(|n| CellValue::Float(f64::from(n)))
+            .unwrap_or(CellValue::Null),
         ColumnData::F64(v) => v.map(CellValue::Float).unwrap_or(CellValue::Null),
         ColumnData::Bit(v) => v.map(CellValue::Bool).unwrap_or(CellValue::Null),
         ColumnData::String(v) => v
@@ -110,14 +118,20 @@ fn column_data_to_cell(data: &ColumnData<'_>) -> CellValue {
             .map(|dt| {
                 let (y, m, d) = days_since_epoch_to_ymd(i64::from(dt.days()), 1900);
                 let nanos = u64::from(dt.seconds_fragments()) * 1_000_000_000 / 300;
-                CellValue::Text(format!("{y:04}-{m:02}-{d:02} {}", format_hms_from_nanos(nanos)))
+                CellValue::Text(format!(
+                    "{y:04}-{m:02}-{d:02} {}",
+                    format_hms_from_nanos(nanos)
+                ))
             })
             .unwrap_or(CellValue::Null),
         ColumnData::SmallDateTime(v) => v
             .map(|dt| {
                 let (y, m, d) = days_since_epoch_to_ymd(i64::from(dt.days()), 1900);
                 let nanos = u64::from(dt.seconds_fragments()) * 60 * 1_000_000_000;
-                CellValue::Text(format!("{y:04}-{m:02}-{d:02} {}", format_hms_from_nanos(nanos)))
+                CellValue::Text(format!(
+                    "{y:04}-{m:02}-{d:02} {}",
+                    format_hms_from_nanos(nanos)
+                ))
             })
             .unwrap_or(CellValue::Null),
         ColumnData::Date(v) => v
@@ -127,13 +141,21 @@ fn column_data_to_cell(data: &ColumnData<'_>) -> CellValue {
             })
             .unwrap_or(CellValue::Null),
         ColumnData::Time(v) => v
-            .map(|t| CellValue::Text(format_hms_from_nanos(time_to_nanos(t.increments(), t.scale()))))
+            .map(|t| {
+                CellValue::Text(format_hms_from_nanos(time_to_nanos(
+                    t.increments(),
+                    t.scale(),
+                )))
+            })
             .unwrap_or(CellValue::Null),
         ColumnData::DateTime2(v) => v
             .map(|dt| {
                 let (y, m, d) = days_since_epoch_to_ymd(i64::from(dt.date().days()), 1);
                 let nanos = time_to_nanos(dt.time().increments(), dt.time().scale());
-                CellValue::Text(format!("{y:04}-{m:02}-{d:02} {}", format_hms_from_nanos(nanos)))
+                CellValue::Text(format!(
+                    "{y:04}-{m:02}-{d:02} {}",
+                    format_hms_from_nanos(nanos)
+                ))
             })
             .unwrap_or(CellValue::Null),
         ColumnData::DateTimeOffset(v) => v
@@ -971,13 +993,16 @@ impl DatabaseSession for SqlServerSession {
                     .get(3)
                     .map(|v| v.display_text().eq_ignore_ascii_case("YES"))
                     .unwrap_or(true);
-                cols_by_table.entry(t.clone()).or_default().push(ErdColumnInfo {
-                    is_pk: pks.contains(&(t.clone(), c.clone())),
-                    is_fk: fk_cols.contains(&(t, c.clone())),
-                    nullable,
-                    name: c,
-                    data_type: dt,
-                });
+                cols_by_table
+                    .entry(t.clone())
+                    .or_default()
+                    .push(ErdColumnInfo {
+                        is_pk: pks.contains(&(t.clone(), c.clone())),
+                        is_fk: fk_cols.contains(&(t, c.clone())),
+                        nullable,
+                        name: c,
+                        data_type: dt,
+                    });
             }
         }
 
@@ -1039,11 +1064,7 @@ impl DatabaseSession for SqlServerSession {
         })
     }
 
-    async fn control_session_backend(
-        &self,
-        pid: i32,
-        terminate: bool,
-    ) -> Result<bool, CoreError> {
+    async fn control_session_backend(&self, pid: i32, terminate: bool) -> Result<bool, CoreError> {
         if !terminate {
             return Err(CoreError::NotImplemented(
                 "No SQL Server utilize Encerrar (KILL) para finalizar uma sessão.".into(),
@@ -1113,7 +1134,13 @@ impl DatabaseDriver for SqlServerDriver {
             .await
             .map_err(map_mssql_err)?;
         let version = row
-            .map(|r| row_string(&r, 0).lines().next().unwrap_or("SQL Server").to_string())
+            .map(|r| {
+                row_string(&r, 0)
+                    .lines()
+                    .next()
+                    .unwrap_or("SQL Server")
+                    .to_string()
+            })
             .unwrap_or_else(|| "SQL Server".to_string());
         Ok(ConnectionTestResult {
             server_version: version,
@@ -1136,7 +1163,13 @@ impl DatabaseDriver for SqlServerDriver {
             .await
             .map_err(map_mssql_err)?;
         let server_version = row
-            .map(|r| row_string(&r, 0).lines().next().unwrap_or("SQL Server").to_string())
+            .map(|r| {
+                row_string(&r, 0)
+                    .lines()
+                    .next()
+                    .unwrap_or("SQL Server")
+                    .to_string()
+            })
             .unwrap_or_else(|| "SQL Server".to_string());
         Ok(Arc::new(SqlServerSession {
             profile: profile.clone(),

@@ -1,14 +1,8 @@
-
 use gpui::{
-    AnyElement, Context, MouseButton,
-    ScrollHandle, SharedString, div, point, prelude::*,
-    px,
+    AnyElement, Context, MouseButton, ScrollHandle, SharedString, div, point, prelude::*, px,
 };
 
-use crate::app_view::{
-    RootView,
-    ScrollbarDragState, ScrollbarTarget,
-};
+use crate::app_view::{RootView, ScrollbarDragState, ScrollbarTarget};
 use crate::theme::ThemePalette;
 
 impl RootView {
@@ -187,5 +181,4 @@ impl RootView {
             )
             .into_any_element()
     }
-
 }

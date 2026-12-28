@@ -54,7 +54,11 @@ impl TransferFormState {
 
     /// Retorna o tamanho do lote para importação (mínimo 1).
     pub fn parsed_batch_size(&self) -> usize {
-        self.batch_size.trim().parse::<usize>().unwrap_or(100).max(1)
+        self.batch_size
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(100)
+            .max(1)
     }
 
     /// Acesso mutável ao campo textual atualmente focado.

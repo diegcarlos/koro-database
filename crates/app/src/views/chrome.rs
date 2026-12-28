@@ -1,10 +1,5 @@
-
-use gpui::{
-    Context, MouseButton, SharedString, Window, WindowControlArea, div, prelude::*, px,
-};
-use rust_dbeaver_core::{
-    ThemeMode, WorkspaceTab,
-};
+use gpui::{Context, MouseButton, SharedString, Window, WindowControlArea, div, prelude::*, px};
+use rust_dbeaver_core::{ThemeMode, WorkspaceTab};
 
 use crate::app_view::{
     MenuEntry, MenuEntryAction, MenuKind, PaletteCommand, ResizeState, ResizeTarget, RootView,
@@ -356,7 +351,11 @@ impl RootView {
             )
     }
 
-    pub(crate) fn render_toolbar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_toolbar(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let is_dark = self.state.settings.theme == ThemeMode::Dark;
         let sidebar_on = self.state.settings.layout.sidebar_visible;
         let bottom_on = self.state.settings.layout.bottom_panel_visible;
@@ -610,7 +609,6 @@ impl RootView {
             )
     }
 
-
     pub(crate) fn render_sidebar_handle(
         &self,
         palette: &ThemePalette,
@@ -637,7 +635,11 @@ impl RootView {
             )
     }
 
-    pub(crate) fn render_tabs_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_tabs_bar(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .h(px(34.0))
             .w_full()
@@ -747,7 +749,6 @@ impl RootView {
                     .child(icon(IconName::Add, 14.0, palette.text_secondary)),
             )
     }
-
 
     pub(crate) fn render_welcome_content(
         &self,
@@ -935,7 +936,6 @@ impl RootView {
                 }),
             )
     }
-
 
     pub(crate) fn render_status_bar(
         &self,
@@ -1334,5 +1334,4 @@ impl RootView {
                     ),
             )
     }
-
 }

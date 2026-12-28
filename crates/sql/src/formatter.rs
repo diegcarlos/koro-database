@@ -2,8 +2,24 @@ use crate::SqlDialect;
 use crate::lexer::{TokenKind, is_keyword, tokenize_line};
 
 const BREAK_BEFORE: &[&str] = &[
-    "FROM", "WHERE", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "JOIN", "GROUP",
-    "HAVING", "ORDER", "LIMIT", "OFFSET", "VALUES", "SET", "UNION", "RETURNING",
+    "FROM",
+    "WHERE",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "OUTER",
+    "FULL",
+    "CROSS",
+    "JOIN",
+    "GROUP",
+    "HAVING",
+    "ORDER",
+    "LIMIT",
+    "OFFSET",
+    "VALUES",
+    "SET",
+    "UNION",
+    "RETURNING",
 ];
 
 /// Formata SQL capitalizando keywords fora de strings/comentários e quebrando

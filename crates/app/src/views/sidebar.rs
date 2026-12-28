@@ -1,7 +1,4 @@
-
-use gpui::{
-    AnyElement, Context, MouseButton, SharedString, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
 use rust_dbeaver_core::{
     BottomPanelTab, ConnectionProfile, DriverKind, LogLevel, MetadataNode, MetadataNodeKind,
     MetadataPath, SslMode,
@@ -324,7 +321,6 @@ impl RootView {
         .detach();
     }
 
-
     pub(crate) fn handle_dialog_key(
         &mut self,
         key: &str,
@@ -414,7 +410,6 @@ impl RootView {
         }
     }
 
-
     pub(crate) fn node_icon(kind: MetadataNodeKind) -> IconName {
         match kind {
             MetadataNodeKind::Connection | MetadataNodeKind::Database => IconName::Database,
@@ -431,7 +426,6 @@ impl RootView {
             MetadataNodeKind::Extension => IconName::Plug,
         }
     }
-
 
     pub(crate) fn render_metadata_node(
         &self,
@@ -665,8 +659,11 @@ impl RootView {
         container.into_any_element()
     }
 
-
-    pub(crate) fn render_sidebar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_sidebar(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let width = self.state.settings.layout.sidebar_width;
         let filtered: Vec<ConnectionProfile> = self
             .state
@@ -1225,7 +1222,6 @@ impl RootView {
                     })),
             )
     }
-
 
     pub(crate) fn render_connection_dialog(
         &self,

@@ -187,13 +187,11 @@ impl DatabaseSession for PostgresSession {
                 let client = self.client_for_database(database).await?;
                 metadata::list_server_category(&client, self.profile.id, database, *kind).await
             }
-            MetadataPath::Schema { database, schema } => {
-                Ok(metadata::list_schema_folders(
-                    self.profile.id,
-                    database,
-                    schema,
-                ))
-            }
+            MetadataPath::Schema { database, schema } => Ok(metadata::list_schema_folders(
+                self.profile.id,
+                database,
+                schema,
+            )),
             MetadataPath::Category {
                 database,
                 schema,
@@ -319,11 +317,7 @@ impl DatabaseSession for PostgresSession {
         tools::fetch_monitoring_snapshot(&self.primary_client, &self.server_version).await
     }
 
-    async fn control_session_backend(
-        &self,
-        pid: i32,
-        terminate: bool,
-    ) -> Result<bool, CoreError> {
+    async fn control_session_backend(&self, pid: i32, terminate: bool) -> Result<bool, CoreError> {
         tools::control_session_backend(&self.primary_client, pid, terminate).await
     }
 
@@ -447,7 +441,9 @@ mod tests {
         let mut registry = DriverRegistry::new();
         registry.register(Arc::new(PostgresDriver));
 
-        let driver = registry.get("postgres").expect("driver postgres registrado");
+        let driver = registry
+            .get("postgres")
+            .expect("driver postgres registrado");
         assert_eq!(driver.display_name(), "PostgreSQL");
         assert_eq!(driver.default_port(), Some(5432));
 
@@ -545,12 +541,16 @@ mod tests {
             })
             .await
             .expect("list table children");
-        assert!(table_children
-            .iter()
-            .any(|n| n.kind == MetadataNodeKind::Column && n.name == "email"));
-        assert!(table_children
-            .iter()
-            .any(|n| n.kind == MetadataNodeKind::PrimaryKey));
+        assert!(
+            table_children
+                .iter()
+                .any(|n| n.kind == MetadataNodeKind::Column && n.name == "email")
+        );
+        assert!(
+            table_children
+                .iter()
+                .any(|n| n.kind == MetadataNodeKind::PrimaryKey)
+        );
 
         let res = session
             .execute_query("SELECT 1 AS ok, 'rust' AS lang", 100)

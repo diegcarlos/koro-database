@@ -41,7 +41,10 @@ pub fn pretty_inspect_value(cell: &CellValue, type_name: &str) -> String {
     }
     let raw = cell.display_text();
     let lower_type = type_name.to_ascii_lowercase();
-    if lower_type.contains("json") || raw.trim_start().starts_with('{') || raw.trim_start().starts_with('[') {
+    if lower_type.contains("json")
+        || raw.trim_start().starts_with('{')
+        || raw.trim_start().starts_with('[')
+    {
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Ok(pretty) = serde_json::to_string_pretty(&parsed)
         {

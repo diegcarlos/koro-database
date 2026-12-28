@@ -34,7 +34,11 @@ impl JsonConnectionsStore {
     }
 
     /// Exporta a configuração de conexões (sem senhas) para um arquivo externo.
-    pub fn export_to_path(&self, config: &ConnectionsConfig, target: &Path) -> Result<(), CoreError> {
+    pub fn export_to_path(
+        &self,
+        config: &ConnectionsConfig,
+        target: &Path,
+    ) -> Result<(), CoreError> {
         write_json_atomic(target, config)
     }
 
@@ -58,13 +62,11 @@ impl ConnectionsStore for JsonConnectionsStore {
 }
 
 fn read_json(path: &Path) -> Result<ConnectionsConfig, CoreError> {
-    let raw = fs::read_to_string(path).map_err(|err| {
-        CoreError::Storage(format!("Falha ao ler {}: {err}", path.display()))
-    })?;
+    let raw = fs::read_to_string(path)
+        .map_err(|err| CoreError::Storage(format!("Falha ao ler {}: {err}", path.display())))?;
 
-    serde_json::from_str(&raw).map_err(|err| {
-        CoreError::Storage(format!("JSON inválido em {}: {err}", path.display()))
-    })
+    serde_json::from_str(&raw)
+        .map_err(|err| CoreError::Storage(format!("JSON inválido em {}: {err}", path.display())))
 }
 
 fn write_json_atomic(path: &Path, config: &ConnectionsConfig) -> Result<(), CoreError> {
@@ -77,9 +79,8 @@ fn write_json_atomic(path: &Path, config: &ConnectionsConfig) -> Result<(), Core
         })?;
     }
 
-    let payload = serde_json::to_string_pretty(config).map_err(|err| {
-        CoreError::Storage(format!("Falha ao serializar conexões: {err}"))
-    })?;
+    let payload = serde_json::to_string_pretty(config)
+        .map_err(|err| CoreError::Storage(format!("Falha ao serializar conexões: {err}")))?;
 
     let tmp_path = path.with_extension("json.tmp");
     fs::write(&tmp_path, payload).map_err(|err| {

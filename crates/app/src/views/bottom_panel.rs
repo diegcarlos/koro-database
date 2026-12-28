@@ -1,15 +1,8 @@
-
-use gpui::{
-    AnyElement, Context, SharedString, div, prelude::*, px,
-    uniform_list,
-};
-use rust_dbeaver_core::{
-    BottomPanelTab, LogLevel, QueryResultSet, WorkspaceTab,
-};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, uniform_list};
+use rust_dbeaver_core::{BottomPanelTab, LogLevel, QueryResultSet, WorkspaceTab};
 
 use crate::app_view::{
-    PaletteCommand,
-    RESULTS_COL_WIDTH, RESULTS_ROW_NUM_WIDTH, RootView, ScrollbarTarget,
+    PaletteCommand, RESULTS_COL_WIDTH, RESULTS_ROW_NUM_WIDTH, RootView, ScrollbarTarget,
 };
 use crate::assets::{IconName, icon};
 use crate::theme::ThemePalette;
@@ -581,5 +574,4 @@ impl RootView {
                     }),
             )
     }
-
 }

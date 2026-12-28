@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::capabilities::DatabaseCapabilities;
 use crate::connection::{ConnectionProfile, ConnectionTestResult, DriverKind};
-use crate::error::CoreError;
 use crate::ddl::TableStructure;
+use crate::error::CoreError;
 use crate::grid::{TablePageRequest, TablePageResult};
 use crate::metadata::{MetadataNode, MetadataPath};
 use crate::query::QueryResultSet;

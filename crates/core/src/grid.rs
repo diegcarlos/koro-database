@@ -100,8 +100,7 @@ impl PendingChanges {
 
     /// Adiciona uma nova linha vazia (preenchida com `NULL`) para inserção.
     pub fn stage_insert_row(&mut self, column_count: usize) -> usize {
-        self.inserted_rows
-            .push(vec![CellValue::Null; column_count]);
+        self.inserted_rows.push(vec![CellValue::Null; column_count]);
         self.inserted_rows.len() - 1
     }
 
@@ -214,7 +213,10 @@ pub fn build_postgres_mutations(
         let row = original_rows.get(*row_idx).ok_or_else(|| {
             CoreError::Validation(format!("Linha {row_idx} não encontrada para exclusão."))
         })?;
-        statements.push(format!("DELETE FROM {qualified} WHERE {}", build_where(row)?));
+        statements.push(format!(
+            "DELETE FROM {qualified} WHERE {}",
+            build_where(row)?
+        ));
     }
 
     // UPDATE

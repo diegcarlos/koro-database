@@ -14,10 +14,9 @@ use mysql_async::{OptsBuilder, Pool, Row, SslOpts, Value};
 use rust_dbeaver_core::{
     ActiveSessionInfo, CellValue, ColumnInfo, ColumnSpec, ConnectionProfile, ConnectionTestResult,
     CoreError, DatabaseCapabilities, DatabaseDriver, DatabaseSession, DriverKind, ErdColumnInfo,
-    ErdDiagram, ErdRelation, ErdTableNode, ExecutionPlan, ForeignKeySpec, IndexSpec,
-    MetadataNode, MetadataNodeKind, MetadataPath, MonitoringSnapshot, QueryResultSet, SslMode,
-    TablePageRequest, TablePageResult, TableStructure, auto_layout_erd,
-    parse_postgres_explain_json,
+    ErdDiagram, ErdRelation, ErdTableNode, ExecutionPlan, ForeignKeySpec, IndexSpec, MetadataNode,
+    MetadataNodeKind, MetadataPath, MonitoringSnapshot, QueryResultSet, SslMode, TablePageRequest,
+    TablePageResult, TableStructure, auto_layout_erd, parse_postgres_explain_json,
 };
 use uuid::Uuid;
 
@@ -41,7 +40,9 @@ fn build_opts(
         .pass(password.map(ToOwned::to_owned))
         .prefer_socket(false);
 
-    let db = database_override.unwrap_or(profile.database.as_str()).trim();
+    let db = database_override
+        .unwrap_or(profile.database.as_str())
+        .trim();
     if !db.is_empty() {
         builder = builder.db_name(Some(db.to_string()));
     }

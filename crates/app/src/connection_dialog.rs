@@ -24,8 +24,7 @@ impl ConnectionField {
         Self::Timeout,
     ];
 
-    pub const FILE_BASED: &'static [ConnectionField] =
-        &[Self::Name, Self::Database, Self::Timeout];
+    pub const FILE_BASED: &'static [ConnectionField] = &[Self::Name, Self::Database, Self::Timeout];
 
     /// Retorna apenas os campos aplicáveis ao driver selecionado.
     pub fn visible_for(driver: DriverKind) -> &'static [ConnectionField] {
@@ -186,11 +185,10 @@ impl ConnectionDialogState {
         let port = if self.driver.is_file_based() {
             None
         } else {
-            let parsed = self
-                .port
-                .trim()
-                .parse::<u16>()
-                .map_err(|_| "Porta inválida. Informe um número entre 1 e 65535.".to_string())?;
+            let parsed =
+                self.port.trim().parse::<u16>().map_err(|_| {
+                    "Porta inválida. Informe um número entre 1 e 65535.".to_string()
+                })?;
             Some(parsed)
         };
         let timeout = self

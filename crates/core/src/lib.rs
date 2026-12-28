@@ -43,11 +43,10 @@ pub use security::{InMemorySecretStore, SecretStore};
 pub use session::{SavedTab, SessionSnapshot};
 pub use settings::{
     AppSettings, BOTTOM_PANEL_HEIGHT_MAX, BOTTOM_PANEL_HEIGHT_MIN, DataFormatSettings,
-    DatabaseSettings, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
-    GeneralSettings, IMPORT_BATCH_MAX, IMPORT_BATCH_MIN, KEYBINDING_DEFS, KeybindingSettings,
-    LayoutSettings, MAX_RESULT_ROWS_MAX, MAX_RESULT_ROWS_MIN, PAGE_SIZE_MAX, PAGE_SIZE_MIN,
-    QUERY_TIMEOUT_MAX, QUERY_TIMEOUT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SecuritySettings,
-    ThemeMode,
+    DatabaseSettings, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings, GeneralSettings,
+    IMPORT_BATCH_MAX, IMPORT_BATCH_MIN, KEYBINDING_DEFS, KeybindingSettings, LayoutSettings,
+    MAX_RESULT_ROWS_MAX, MAX_RESULT_ROWS_MIN, PAGE_SIZE_MAX, PAGE_SIZE_MIN, QUERY_TIMEOUT_MAX,
+    QUERY_TIMEOUT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SecuritySettings, ThemeMode,
 };
 pub use state::{AppState, BottomPanelTab, LogEntry, LogLevel, MAX_QUERY_HISTORY, WorkspaceTab};
 pub use tools::{
@@ -131,9 +130,15 @@ mod tests {
 
         let sanitized = settings.sanitized();
         assert_eq!(sanitized.layout.sidebar_width, SIDEBAR_WIDTH_MAX);
-        assert_eq!(sanitized.layout.bottom_panel_height, BOTTOM_PANEL_HEIGHT_MIN);
+        assert_eq!(
+            sanitized.layout.bottom_panel_height,
+            BOTTOM_PANEL_HEIGHT_MIN
+        );
         assert_eq!(sanitized.editor.font_size, EDITOR_FONT_SIZE_MAX);
-        assert_eq!(sanitized.editor.tab_size, EditorSettings::default().tab_size);
+        assert_eq!(
+            sanitized.editor.tab_size,
+            EditorSettings::default().tab_size
+        );
     }
 
     #[test]
@@ -353,7 +358,10 @@ mod tests {
                 type_name: "text".into(),
             },
         ];
-        let rows = vec![vec![CellValue::Text("1".into()), CellValue::Text("Ada".into())]];
+        let rows = vec![vec![
+            CellValue::Text("1".into()),
+            CellValue::Text("Ada".into()),
+        ]];
         let mut pending = PendingChanges::default();
         pending.stage_cell_edit(0, 1, CellValue::Text("O'Connor".into()));
         pending.stage_duplicate_row(vec![CellValue::Text("2".into()), CellValue::Null]);
@@ -390,7 +398,8 @@ mod tests {
 
     #[test]
     fn ddl_generates_create_alter_and_flags_destructive() {
-        let mut spec = TableStructure::new_empty("postgres".into(), "public".into(), "items".into());
+        let mut spec =
+            TableStructure::new_empty("postgres".into(), "public".into(), "items".into());
         spec.columns.push(ColumnSpec {
             name: "title".into(),
             data_type: "text".into(),
@@ -422,8 +431,16 @@ mod tests {
         let (alter_stmts, destructive) =
             generate_alter_table_ddl(&spec, &draft).expect("ALTER DDL");
         assert!(destructive);
-        assert!(alter_stmts.iter().any(|s| s.contains("DROP COLUMN \"title\"")));
-        assert!(alter_stmts.iter().any(|s| s.contains("ADD COLUMN \"price\"")));
+        assert!(
+            alter_stmts
+                .iter()
+                .any(|s| s.contains("DROP COLUMN \"title\""))
+        );
+        assert!(
+            alter_stmts
+                .iter()
+                .any(|s| s.contains("ADD COLUMN \"price\""))
+        );
 
         let drop_sql = generate_drop_table_ddl("public", "items");
         assert_eq!(drop_sql, "DROP TABLE \"public\".\"items\"");
@@ -547,7 +564,10 @@ mod tests {
                 },
             ],
             rows: vec![
-                vec![CellValue::Text("1".into()), CellValue::Text("Ada, Lovelace".into())],
+                vec![
+                    CellValue::Text("1".into()),
+                    CellValue::Text("Ada, Lovelace".into()),
+                ],
                 vec![CellValue::Text("2".into()), CellValue::Null],
             ],
             rows_affected: None,
@@ -632,7 +652,9 @@ mod tests {
     fn generates_role_and_grant_sql() {
         let create = generate_create_role_sql("app_ro", Some("s'ecret"), true, false, false)
             .expect("CREATE ROLE");
-        assert!(create.contains("CREATE ROLE \"app_ro\" WITH LOGIN NOSUPERUSER NOCREATEDB PASSWORD 's''ecret';"));
+        assert!(create.contains(
+            "CREATE ROLE \"app_ro\" WITH LOGIN NOSUPERUSER NOCREATEDB PASSWORD 's''ecret';"
+        ));
         assert_eq!(
             generate_drop_role_sql("app_ro").unwrap(),
             "DROP ROLE \"app_ro\";"
@@ -662,7 +684,10 @@ mod tests {
         let sanitized = settings.sanitized();
         assert_eq!(sanitized.database.default_page_size, PAGE_SIZE_MIN);
         assert_eq!(sanitized.database.max_result_rows, MAX_RESULT_ROWS_MAX);
-        assert_eq!(sanitized.database.default_query_timeout_secs, QUERY_TIMEOUT_MIN);
+        assert_eq!(
+            sanitized.database.default_query_timeout_secs,
+            QUERY_TIMEOUT_MIN
+        );
         assert_eq!(sanitized.data_formats.import_batch_size, IMPORT_BATCH_MIN);
         assert_eq!(sanitized.data_formats.null_display, "NULL");
         assert_eq!(sanitized.data_formats.csv_delimiter, ",");

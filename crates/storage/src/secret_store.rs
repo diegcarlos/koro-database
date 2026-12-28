@@ -38,10 +38,7 @@ impl LocalSecretStore {
             return Ok(BTreeMap::new());
         }
         let raw = fs::read_to_string(&self.path).map_err(|err| {
-            CoreError::SecretStore(format!(
-                "Falha ao ler cofre {}: {err}",
-                self.path.display()
-            ))
+            CoreError::SecretStore(format!("Falha ao ler cofre {}: {err}", self.path.display()))
         })?;
         serde_json::from_str(&raw).map_err(|err| {
             CoreError::SecretStore(format!(

@@ -1,20 +1,15 @@
-
 use gpui::{
-    AnyElement, ClipboardItem, Context,
-    ScrollStrategy, SharedString, div, point, prelude::*, px,
+    AnyElement, ClipboardItem, Context, ScrollStrategy, SharedString, div, point, prelude::*, px,
     uniform_list,
 };
 use rust_dbeaver_core::{
     BottomPanelTab, CellValue, LogLevel, PAGE_SIZE_MAX, PAGE_SIZE_MIN, QueryResultSet, SortSpec,
-    TablePageRequest, TransferMode, WorkspaceTab,
-    build_postgres_mutations, format_row_as_csv,
+    TablePageRequest, TransferMode, WorkspaceTab, build_postgres_mutations, format_row_as_csv,
     format_row_as_sql_insert,
 };
 use uuid::Uuid;
 
-use crate::app_view::{
-    GRID_COL_WIDTH, GRID_ROW_NUM_WIDTH, RootView, ScrollbarTarget,
-};
+use crate::app_view::{GRID_COL_WIDTH, GRID_ROW_NUM_WIDTH, RootView, ScrollbarTarget};
 use crate::assets::{IconName, icon};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
 use crate::theme::ThemePalette;
@@ -334,8 +329,12 @@ impl RootView {
         cx.notify();
     }
 
-
-    pub(crate) fn handle_grid_nav_key(&mut self, key: &str, mods: &gpui::Modifiers, cx: &mut Context<Self>) {
+    pub(crate) fn handle_grid_nav_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         if mods.control || mods.alt || mods.platform {
             return;
         }
@@ -637,7 +636,6 @@ impl RootView {
             cx.notify();
         }
     }
-
 
     pub(crate) fn truncate_grid_cell(text: &str, max_chars: usize) -> String {
         let mut out = String::with_capacity(text.len().min(max_chars + 4));
@@ -1740,5 +1738,4 @@ impl RootView {
             })
             .into_any_element()
     }
-
 }

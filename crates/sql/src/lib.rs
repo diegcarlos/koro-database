@@ -53,12 +53,35 @@ mod tests {
 
     #[test]
     fn lexer_classifies_sql_tokens_correctly() {
-        let tokens = tokenize_line("SELECT count(id), 'a;b', 42 -- nota", SqlDialect::PostgreSql);
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::Keyword && t.text == "SELECT"));
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::Function && t.text == "count"));
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::String && t.text == "'a;b'"));
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::Number && t.text == "42"));
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::Comment && t.text == "-- nota"));
+        let tokens = tokenize_line(
+            "SELECT count(id), 'a;b', 42 -- nota",
+            SqlDialect::PostgreSql,
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::Keyword && t.text == "SELECT")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::Function && t.text == "count")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::String && t.text == "'a;b'")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::Number && t.text == "42")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::Comment && t.text == "-- nota")
+        );
     }
 
     #[test]
@@ -105,10 +128,17 @@ mod tests {
             ..CatalogHints::default()
         };
         let suggestions = suggest_completions("SELECT * FROM us", 16, &catalog);
-        assert!(suggestions.iter().any(|s| s.kind == CompletionKind::Table && s.label == "users"));
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.kind == CompletionKind::Table && s.label == "users")
+        );
 
         let kw = suggest_completions("sel", 3, &CatalogHints::default());
-        assert!(kw.iter().any(|s| s.kind == CompletionKind::Keyword && s.label == "SELECT"));
+        assert!(
+            kw.iter()
+                .any(|s| s.kind == CompletionKind::Keyword && s.label == "SELECT")
+        );
     }
 
     #[test]
@@ -126,10 +156,15 @@ mod tests {
         catalog
             .schema_tables
             .insert("public".into(), vec!["users".into(), "orders".into()]);
-        catalog.schema_tables.insert("audit".into(), vec!["logs".into()]);
+        catalog
+            .schema_tables
+            .insert("audit".into(), vec!["logs".into()]);
         catalog.table_columns.insert(
             "users".into(),
-            vec![("id".into(), "int4".into()), ("email".into(), "text".into())],
+            vec![
+                ("id".into(), "int4".into()),
+                ("email".into(), "text".into()),
+            ],
         );
         catalog
             .table_columns
@@ -197,7 +232,11 @@ mod tests {
         assert!(sqlite.iter().any(|s| s.label == "PRAGMA"));
 
         let fb_sel = suggest_completions_for_dialect("sel", 3, &empty, SqlDialect::Firebird);
-        assert!(fb_sel.iter().any(|s| s.kind == CompletionKind::Snippet && s.insert_text.contains("FIRST")));
+        assert!(
+            fb_sel
+                .iter()
+                .any(|s| s.kind == CompletionKind::Snippet && s.insert_text.contains("FIRST"))
+        );
 
         let ora_sel = suggest_completions_for_dialect("sel", 3, &empty, SqlDialect::Oracle);
         assert!(ora_sel.iter().any(|s| s.kind == CompletionKind::Snippet && s.insert_text.contains("FETCH FIRST")));
@@ -232,7 +271,11 @@ mod tests {
         let sql_from = "SELECT * FROM \"\" LIMIT 100;";
         let from_items =
             suggest_completions_for_dialect(sql_from, 15, &catalog, SqlDialect::PostgreSql);
-        assert!(from_items.iter().any(|i| i.kind == CompletionKind::Table && i.label == "Acessos"));
+        assert!(
+            from_items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Table && i.label == "Acessos")
+        );
         assert!(!from_items.iter().any(|i| i.kind == CompletionKind::Snippet));
         assert!(!from_items.iter().any(|i| i.label == "ILIKE"));
 
@@ -241,7 +284,11 @@ mod tests {
             suggest_completions_for_dialect(sql_select, 7, &catalog, SqlDialect::PostgreSql);
         assert_eq!(select_items[0].kind, CompletionKind::Column);
         assert_eq!(select_items[0].label, "id");
-        assert!(!select_items.iter().any(|i| i.kind == CompletionKind::Snippet));
+        assert!(
+            !select_items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Snippet)
+        );
     }
 
     #[test]

@@ -41,10 +41,6 @@ pub fn write_transfer_file(path: &Path, content: &str) -> Result<PathBuf, CoreEr
 
 /// Lê o conteúdo textual de um arquivo para importação no Data Transfer.
 pub fn read_transfer_file(path: &Path) -> Result<String, CoreError> {
-    fs::read_to_string(path).map_err(|e| {
-        CoreError::Storage(format!(
-            "Falha ao ler arquivo '{}': {e}",
-            path.display()
-        ))
-    })
+    fs::read_to_string(path)
+        .map_err(|e| CoreError::Storage(format!("Falha ao ler arquivo '{}': {e}", path.display())))
 }
