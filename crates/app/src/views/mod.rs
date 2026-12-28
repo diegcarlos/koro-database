@@ -1,0 +1,10 @@
+pub mod advanced_views;
+pub mod bottom_panel;
+pub mod chrome;
+pub mod data_grid_view;
+pub mod preferences_view;
+pub mod scrollbars;
+pub mod sidebar;
+pub mod sql_editor_view;
+pub mod structure_view;
+pub mod updater_view;

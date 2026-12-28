@@ -5,6 +5,7 @@ mod advanced_tools;
 mod app_view;
 mod assets;
 mod bridge;
+mod components;
 mod connection_dialog;
 mod data_grid;
 mod preferences_ui;
@@ -12,6 +13,7 @@ mod sql_editor;
 mod structure_editor;
 mod theme;
 mod updater;
+mod views;
 
 use std::sync::Arc;
 
