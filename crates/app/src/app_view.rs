@@ -45,9 +45,10 @@ use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::data_grid::{InlineEditState, pretty_inspect_value};
 use crate::preferences_ui::{PreferencesCategory, PreferencesField, PreferencesUiState};
 use crate::sql_editor::{
-    apply_completion, backspace_at, backspace_word_at, catalog_hints_from_erd, clamp_cursor,
-    collect_catalog_hints, delete_at, delete_selection, end_position, insert_newline_with_indent,
-    insert_text_at, line_selection_columns, merge_catalog_hints, move_word_left, move_word_right,
+    EditorHistoryMap, apply_completion, backspace_at, backspace_word_at, catalog_hints_from_erd,
+    clamp_cursor, collect_catalog_hints, dedent_line_at, delete_at, delete_selection,
+    delete_word_at, duplicate_line_at, end_position, insert_newline_with_indent, insert_text_at,
+    line_selection_columns, merge_catalog_hints, move_word_left, move_word_right,
     ordered_selection, selected_text, word_bounds_at,
 };
 use crate::structure_editor::{
@@ -195,6 +196,7 @@ pub struct RootView {
     editor_focused: bool,
     editor_selection_anchor: Option<(usize, usize)>,
     editor_dragging: bool,
+    editor_history: EditorHistoryMap,
     input_select_all: bool,
     grid_filter_focused: bool,
     grid_page_size_focused: bool,
@@ -256,6 +258,7 @@ impl RootView {
             editor_focused: false,
             editor_selection_anchor: None,
             editor_dragging: false,
+            editor_history: EditorHistoryMap::default(),
             input_select_all: false,
             grid_filter_focused: false,
             grid_page_size_focused: false,
@@ -704,6 +707,18 @@ impl RootView {
                             .collect::<Vec<_>>()
                             .join(";\n")
                     }
+                } else if let Some(anchor) = self.editor_selection_anchor
+                    && anchor != (*cursor_line, *cursor_col)
+                {
+                    let sel = selected_text(content, anchor, (*cursor_line, *cursor_col));
+                    if sel.trim().is_empty() {
+                        let offset = line_col_to_byte_offset(content, *cursor_line, *cursor_col);
+                        statement_at_offset(content, offset)
+                            .map(|s| s.text)
+                            .unwrap_or_default()
+                    } else {
+                        sel.trim().to_string()
+                    }
                 } else {
                     let offset = line_col_to_byte_offset(content, *cursor_line, *cursor_col);
                     statement_at_offset(content, offset)
@@ -737,8 +752,11 @@ impl RootView {
         let rx = self
             .bridge
             .execute_query(conn_id, sql_to_run.clone(), max_rows);
-        self.state
-            .push_log(LogLevel::Info, "sql", "Executando consulta SQL...");
+        self.state.push_log(
+            LogLevel::Info,
+            "sql",
+            format!("Executando SQL: {}", sql_to_run.replace('\n', " ")),
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -975,6 +993,7 @@ impl RootView {
             return;
         };
         if let Some(WorkspaceTab::SqlEditor {
+            id,
             content,
             cursor_line,
             cursor_col,
@@ -982,6 +1001,8 @@ impl RootView {
             ..
         }) = self.state.tabs.get_mut(self.state.active_tab)
         {
+            self.editor_history
+                .record(*id, content, *cursor_line, *cursor_col);
             apply_completion(content, cursor_line, cursor_col, &item.insert_text);
             *dirty = true;
         }
@@ -2326,6 +2347,78 @@ impl RootView {
         let ctrl_or_cmd = mods.control || mods.platform;
         if ctrl_or_cmd && !mods.alt {
             match key {
+                "z" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        id,
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        let snap = if mods.shift {
+                            self.editor_history
+                                .redo(*id, content, *cursor_line, *cursor_col)
+                        } else {
+                            self.editor_history
+                                .undo(*id, content, *cursor_line, *cursor_col)
+                        };
+                        if let Some(s) = snap {
+                            *content = s.content;
+                            *cursor_line = s.cursor_line;
+                            *cursor_col = s.cursor_col;
+                            *dirty = true;
+                            self.editor_selection_anchor = None;
+                            self.autocomplete_items.clear();
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                "y" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        id,
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                        && let Some(s) = self
+                            .editor_history
+                            .redo(*id, content, *cursor_line, *cursor_col)
+                    {
+                        *content = s.content;
+                        *cursor_line = s.cursor_line;
+                        *cursor_col = s.cursor_col;
+                        *dirty = true;
+                        self.editor_selection_anchor = None;
+                        self.autocomplete_items.clear();
+                        cx.notify();
+                    }
+                    return;
+                }
+                "d" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        id,
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        self.editor_history
+                            .record(*id, content, *cursor_line, *cursor_col);
+                        duplicate_line_at(content, cursor_line, cursor_col);
+                        *dirty = true;
+                        self.editor_selection_anchor = None;
+                        self.autocomplete_items.clear();
+                        cx.notify();
+                    }
+                    return;
+                }
                 "a" => {
                     if let Some(WorkspaceTab::SqlEditor {
                         content,
@@ -2369,6 +2462,7 @@ impl RootView {
                 }
                 "x" => {
                     if let Some(WorkspaceTab::SqlEditor {
+                        id,
                         content,
                         cursor_line,
                         cursor_col,
@@ -2378,6 +2472,8 @@ impl RootView {
                         && let Some(anchor) = self.editor_selection_anchor.take()
                         && anchor != (*cursor_line, *cursor_col)
                     {
+                        self.editor_history
+                            .record(*id, content, *cursor_line, *cursor_col);
                         let txt = selected_text(content, anchor, (*cursor_line, *cursor_col));
                         cx.write_to_clipboard(ClipboardItem::new_string(txt));
                         delete_selection(content, anchor, cursor_line, cursor_col);
@@ -2392,6 +2488,7 @@ impl RootView {
                     };
                     let paste = paste_raw.replace("\r\n", "\n").replace('\r', "\n");
                     if let Some(WorkspaceTab::SqlEditor {
+                        id,
                         content,
                         cursor_line,
                         cursor_col,
@@ -2399,6 +2496,8 @@ impl RootView {
                         ..
                     }) = self.state.tabs.get_mut(self.state.active_tab)
                     {
+                        self.editor_history
+                            .record(*id, content, *cursor_line, *cursor_col);
                         if let Some(anchor) = self.editor_selection_anchor.take()
                             && anchor != (*cursor_line, *cursor_col)
                         {
@@ -2412,6 +2511,7 @@ impl RootView {
                 }
                 "backspace" => {
                     if let Some(WorkspaceTab::SqlEditor {
+                        id,
                         content,
                         cursor_line,
                         cursor_col,
@@ -2419,12 +2519,38 @@ impl RootView {
                         ..
                     }) = self.state.tabs.get_mut(self.state.active_tab)
                     {
+                        self.editor_history
+                            .record(*id, content, *cursor_line, *cursor_col);
                         if let Some(anchor) = self.editor_selection_anchor.take()
                             && anchor != (*cursor_line, *cursor_col)
                         {
                             delete_selection(content, anchor, cursor_line, cursor_col);
                         } else {
                             backspace_word_at(content, cursor_line, cursor_col);
+                        }
+                        *dirty = true;
+                        cx.notify();
+                    }
+                    return;
+                }
+                "delete" => {
+                    if let Some(WorkspaceTab::SqlEditor {
+                        id,
+                        content,
+                        cursor_line,
+                        cursor_col,
+                        dirty,
+                        ..
+                    }) = self.state.tabs.get_mut(self.state.active_tab)
+                    {
+                        self.editor_history
+                            .record(*id, content, *cursor_line, *cursor_col);
+                        if let Some(anchor) = self.editor_selection_anchor.take()
+                            && anchor != (*cursor_line, *cursor_col)
+                        {
+                            delete_selection(content, anchor, cursor_line, cursor_col);
+                        } else {
+                            delete_word_at(content, *cursor_line, *cursor_col);
                         }
                         *dirty = true;
                         cx.notify();
@@ -2491,6 +2617,7 @@ impl RootView {
         let ac_was_open = !self.autocomplete_items.is_empty();
         let mut ac_action: Option<bool> = None; // Some(true) = refresh auto, Some(false) = clear
         let Some(WorkspaceTab::SqlEditor {
+            id: tab_id,
             content,
             cursor_line,
             cursor_col,
@@ -2500,6 +2627,7 @@ impl RootView {
         else {
             return;
         };
+        let tab_id = *tab_id;
 
         let clear_sel_if_present =
             |anc: &mut Option<(usize, usize)>, txt: &mut String, cl: &mut usize, cc: &mut usize| -> bool {
@@ -2514,12 +2642,16 @@ impl RootView {
 
         match key {
             "enter" => {
+                self.editor_history
+                    .record(tab_id, content, *cursor_line, *cursor_col);
                 clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                 insert_newline_with_indent(content, cursor_line, cursor_col);
                 *dirty = true;
                 ac_action = Some(false);
             }
             "backspace" => {
+                self.editor_history
+                    .record(tab_id, content, *cursor_line, *cursor_col);
                 if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
                     backspace_at(content, cursor_line, cursor_col);
                 }
@@ -2529,6 +2661,8 @@ impl RootView {
                 }
             }
             "delete" => {
+                self.editor_history
+                    .record(tab_id, content, *cursor_line, *cursor_col);
                 if !clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col) {
                     delete_at(content, *cursor_line, *cursor_col);
                 }
@@ -2538,8 +2672,14 @@ impl RootView {
                 }
             }
             "tab" => {
-                clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
-                insert_text_at(content, cursor_line, cursor_col, "    ");
+                self.editor_history
+                    .record(tab_id, content, *cursor_line, *cursor_col);
+                if mods.shift {
+                    dedent_line_at(content, *cursor_line, cursor_col);
+                } else {
+                    clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
+                    insert_text_at(content, cursor_line, cursor_col, "    ");
+                }
                 *dirty = true;
                 ac_action = Some(false);
             }
@@ -2608,6 +2748,8 @@ impl RootView {
                     && !ch.is_empty()
                     && !ch.chars().any(|c| c.is_control())
                 {
+                    self.editor_history
+                        .record(tab_id, content, *cursor_line, *cursor_col);
                     clear_sel_if_present(&mut anchor, content, cursor_line, cursor_col);
                     insert_text_at(content, cursor_line, cursor_col, ch);
                     *dirty = true;

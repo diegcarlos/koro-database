@@ -1,5 +1,115 @@
 use rust_dbeaver_core::{ErdDiagram, MetadataNode, MetadataNodeKind};
 use rust_dbeaver_sql::{CatalogHints, line_col_to_byte_offset};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// Snapshot imutável de texto e cursor para histórico de Desfazer/Refazer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorSnapshot {
+    pub content: String,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+}
+
+/// Pilha de Undo/Redo por aba do SQL Editor.
+#[derive(Debug, Clone, Default)]
+pub struct EditorHistory {
+    undo_stack: Vec<EditorSnapshot>,
+    redo_stack: Vec<EditorSnapshot>,
+}
+
+impl EditorHistory {
+    const MAX_ENTRIES: usize = 200;
+
+    /// Registra o estado atual antes de uma alteração e limpa a pilha de Redo.
+    pub fn record(&mut self, content: &str, cursor_line: usize, cursor_col: usize) {
+        if let Some(last) = self.undo_stack.last()
+            && last.content == content
+        {
+            return;
+        }
+        self.undo_stack.push(EditorSnapshot {
+            content: content.to_string(),
+            cursor_line,
+            cursor_col,
+        });
+        if self.undo_stack.len() > Self::MAX_ENTRIES {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    /// Desfaz a última alteração retornando o snapshot anterior.
+    pub fn undo(
+        &mut self,
+        current_content: &str,
+        current_line: usize,
+        current_col: usize,
+    ) -> Option<EditorSnapshot> {
+        let prev = self.undo_stack.pop()?;
+        self.redo_stack.push(EditorSnapshot {
+            content: current_content.to_string(),
+            cursor_line: current_line,
+            cursor_col: current_col,
+        });
+        Some(prev)
+    }
+
+    /// Refaz uma alteração desfeita retornando o snapshot restaurado.
+    pub fn redo(
+        &mut self,
+        current_content: &str,
+        current_line: usize,
+        current_col: usize,
+    ) -> Option<EditorSnapshot> {
+        let next = self.redo_stack.pop()?;
+        self.undo_stack.push(EditorSnapshot {
+            content: current_content.to_string(),
+            cursor_line: current_line,
+            cursor_col: current_col,
+        });
+        Some(next)
+    }
+}
+
+/// Gerenciador de históricos de Undo/Redo indexado pelo `Uuid` da aba SQL.
+#[derive(Debug, Clone, Default)]
+pub struct EditorHistoryMap {
+    by_tab: HashMap<Uuid, EditorHistory>,
+}
+
+impl EditorHistoryMap {
+    pub fn record(&mut self, tab_id: Uuid, content: &str, cursor_line: usize, cursor_col: usize) {
+        self.by_tab
+            .entry(tab_id)
+            .or_default()
+            .record(content, cursor_line, cursor_col);
+    }
+
+    pub fn undo(
+        &mut self,
+        tab_id: Uuid,
+        content: &str,
+        cursor_line: usize,
+        cursor_col: usize,
+    ) -> Option<EditorSnapshot> {
+        self.by_tab
+            .get_mut(&tab_id)?
+            .undo(content, cursor_line, cursor_col)
+    }
+
+    pub fn redo(
+        &mut self,
+        tab_id: Uuid,
+        content: &str,
+        cursor_line: usize,
+        cursor_col: usize,
+    ) -> Option<EditorSnapshot> {
+        self.by_tab
+            .get_mut(&tab_id)?
+            .redo(content, cursor_line, cursor_col)
+    }
+}
 
 /// Converte tabelas, colunas e schema de um `ErdDiagram` em dicas de autocomplete.
 pub fn catalog_hints_from_erd(erd: &ErdDiagram) -> CatalogHints {
@@ -184,6 +294,59 @@ pub fn delete_at(content: &mut String, line: usize, col: usize) {
     }
     let ch = content[offset..].chars().next().unwrap();
     content.drain(offset..offset + ch.len_utf8());
+}
+
+/// Remove a palavra imediatamente após o cursor (`Ctrl+Delete`).
+pub fn delete_word_at(content: &mut String, line: usize, col: usize) {
+    let offset = line_col_to_byte_offset(content, line, col);
+    if offset >= content.len() {
+        return;
+    }
+    let after = &content[offset..];
+    let mut end = offset;
+    for ch in after.chars() {
+        if ch.is_whitespace() && ch != '\n' {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    for ch in content[end..].chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == offset {
+        delete_at(content, line, col);
+    } else {
+        content.drain(offset..end);
+    }
+}
+
+/// Duplica a linha atual logo abaixo e move o cursor para a linha duplicada (`Ctrl+D`).
+pub fn duplicate_line_at(content: &mut String, line: &mut usize, col: &mut usize) {
+    let mut lines: Vec<String> = content.split('\n').map(ToOwned::to_owned).collect();
+    if let Some(current) = lines.get(*line).cloned() {
+        lines.insert(*line + 1, current);
+        *content = lines.join("\n");
+        *line += 1;
+        clamp_cursor(content, line, col);
+    }
+}
+
+/// Remove até 4 espaços no início da linha atual (`Shift+Tab`).
+pub fn dedent_line_at(content: &mut String, line: usize, col: &mut usize) {
+    let mut lines: Vec<String> = content.split('\n').map(ToOwned::to_owned).collect();
+    if let Some(l) = lines.get_mut(line) {
+        let spaces = l.chars().take(4).take_while(|c| *c == ' ').count();
+        if spaces > 0 {
+            l.drain(..spaces);
+            *content = lines.join("\n");
+            *col = col.saturating_sub(spaces);
+        }
+    }
 }
 
 /// Insere quebra de linha preservando a indentação da linha atual.
@@ -503,5 +666,34 @@ mod tests {
             Some((0, 4))
         );
         assert_eq!(line_selection_columns(2, 10, ((0, 7), (1, 4))), None);
+    }
+
+    #[test]
+    fn undo_redo_and_basic_editor_ops_work() {
+        let mut hist = EditorHistoryMap::default();
+        let tab_id = Uuid::new_v4();
+        let mut content = "SELECT 1".to_string();
+        let (mut line, mut col) = (0usize, 8usize);
+
+        hist.record(tab_id, &content, line, col);
+        insert_text_at(&mut content, &mut line, &mut col, "\nSELECT 2");
+        assert_eq!(content, "SELECT 1\nSELECT 2");
+
+        hist.record(tab_id, &content, line, col);
+        duplicate_line_at(&mut content, &mut line, &mut col);
+        assert_eq!(content, "SELECT 1\nSELECT 2\nSELECT 2");
+
+        let snap1 = hist.undo(tab_id, &content, line, col).unwrap();
+        content = snap1.content;
+        line = snap1.cursor_line;
+        col = snap1.cursor_col;
+        assert_eq!(content, "SELECT 1\nSELECT 2");
+
+        let snap2 = hist.undo(tab_id, &content, line, col).unwrap();
+        content = snap2.content;
+        assert_eq!(content, "SELECT 1");
+
+        let redo1 = hist.redo(tab_id, &content, snap2.cursor_line, snap2.cursor_col).unwrap();
+        assert_eq!(redo1.content, "SELECT 1\nSELECT 2");
     }
 }

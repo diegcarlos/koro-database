@@ -86,6 +86,27 @@ impl PostgresSession {
 
         while let Some(msg) = stream.try_next().await.map_err(map_pg_error)? {
             match msg {
+                SimpleQueryMessage::RowDescription(desc) => {
+                    if columns.is_empty() {
+                        columns = desc
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, col)| {
+                                let col_name = col.name().to_string();
+                                let type_name = prepared_types
+                                    .iter()
+                                    .find(|(n, _)| n == &col_name)
+                                    .or_else(|| prepared_types.get(idx))
+                                    .map(|(_, t)| t.clone())
+                                    .unwrap_or_else(|| "text".to_string());
+                                ColumnInfo {
+                                    name: col_name,
+                                    type_name,
+                                }
+                            })
+                            .collect();
+                    }
+                }
                 SimpleQueryMessage::Row(row) => {
                     if columns.is_empty() {
                         columns = (0..row.len())

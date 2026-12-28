@@ -76,6 +76,16 @@ mod tests {
         let sql = "SELECT 1; SELECT 2; SELECT 3;";
         let stmt = statement_at_offset(sql, 12).expect("deve encontrar instrução");
         assert_eq!(stmt.text, "SELECT 2");
+
+        let multiline = "SELECT * FROM a;\nSELECT * FROM b;";
+        let stmt2 = statement_at_offset(multiline, multiline.len()).expect("linha 2");
+        assert_eq!(stmt2.text, "SELECT * FROM b");
+
+        let blank_delim = "SELECT * FROM a\n\nSELECT * FROM b";
+        let stmt_a = statement_at_offset(blank_delim, 5).expect("bloco 1");
+        let stmt_b = statement_at_offset(blank_delim, blank_delim.len()).expect("bloco 2");
+        assert_eq!(stmt_a.text, "SELECT * FROM a");
+        assert_eq!(stmt_b.text, "SELECT * FROM b");
     }
 
     #[test]
