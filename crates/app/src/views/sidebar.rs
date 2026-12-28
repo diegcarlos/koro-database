@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::app_view::RootView;
 use crate::assets::{IconName, driver_logo, icon};
-use crate::components::action_tooltip;
+use crate::components::{action_tooltip, icon_button, search_input_box, surface_card};
 use crate::connection_dialog::{ConnectionDialogState, ConnectionField};
 use crate::theme::ThemePalette;
 
@@ -705,47 +705,47 @@ impl RootView {
                             .items_center()
                             .gap_1()
                             .child(
-                                div()
-                                    .id("sb-add-conn")
-                                    .p(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|h| h.bg(palette.surface_elevated))
-                                    .tooltip(action_tooltip(
-                                        "Nova Conexão",
-                                        "Abre o assistente para criar e configurar uma nova conexão de banco de dados.",
-                                        palette,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_new_connection_dialog(cx);
-                                    }))
-                                    .child(icon(IconName::Add, 13.0, palette.primary)),
+                                icon_button(
+                                    "sb-add-conn",
+                                    IconName::Add,
+                                    13.0,
+                                    palette.primary,
+                                    palette,
+                                )
+                                .tooltip(action_tooltip(
+                                    "Nova Conexão",
+                                    "Abre o assistente para criar e configurar uma nova conexão de banco de dados.",
+                                    palette,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_new_connection_dialog(cx);
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("sb-refresh")
-                                    .p(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|h| h.bg(palette.surface_elevated))
-                                    .tooltip(action_tooltip(
-                                        "Atualizar Metadados",
-                                        "Recarrega schemas, tabelas e objetos da conexão selecionada.",
-                                        palette,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(id) = this.state.selected_connection_id {
-                                            this.refresh_connection_metadata(id, cx);
-                                        } else {
-                                            this.state.push_log(
-                                                LogLevel::Info,
-                                                "navigator",
-                                                "Conecte-se a um banco para atualizar metadados.",
-                                            );
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(icon(IconName::Refresh, 13.0, palette.text_secondary)),
+                                icon_button(
+                                    "sb-refresh",
+                                    IconName::Refresh,
+                                    13.0,
+                                    palette.text_secondary,
+                                    palette,
+                                )
+                                .tooltip(action_tooltip(
+                                    "Atualizar Metadados",
+                                    "Recarrega schemas, tabelas e objetos da conexão selecionada.",
+                                    palette,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(id) = this.state.selected_connection_id {
+                                        this.refresh_connection_metadata(id, cx);
+                                    } else {
+                                        this.state.push_log(
+                                            LogLevel::Info,
+                                            "navigator",
+                                            "Conecte-se a um banco para atualizar metadados.",
+                                        );
+                                        cx.notify();
+                                    }
+                                })),
                             ),
                     ),
             )
@@ -759,44 +759,18 @@ impl RootView {
                     .items_center()
                     .gap_1()
                     .child(
-                        div()
-                            .id("sb-filter-input")
-                            .flex_1()
-                            .h(px(26.0))
-                            .px_2()
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(if self.filter_focused {
-                                palette.primary
-                            } else {
-                                palette.border
-                            })
-                            .bg(palette.background)
-                            .cursor_text()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filter_focused = true;
-                                this.editor_focused = false;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::Search, 12.0, palette.text_secondary))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(if filter_text.is_empty() {
-                                        palette.text_secondary
-                                    } else {
-                                        palette.text_primary
-                                    })
-                                    .child(if filter_text.is_empty() {
-                                        "Filtrar conexões...".to_string()
-                                    } else {
-                                        filter_text
-                                    }),
-                            ),
+                        search_input_box(
+                            "sb-filter-input",
+                            filter_text,
+                            "Filtrar conexões...",
+                            self.filter_focused,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filter_focused = true;
+                            this.editor_focused = false;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         div()
@@ -862,12 +836,7 @@ impl RootView {
                     .overflow_y_scroll()
                     .when(filtered.is_empty(), |s| {
                         s.child(
-                            div()
-                                .p_3()
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(palette.border)
-                                .bg(palette.background)
+                            surface_card(palette)
                                 .flex()
                                 .flex_col()
                                 .gap_2()
