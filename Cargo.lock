@@ -5352,6 +5352,7 @@ name = "rust_dbeaver_app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "gpui",
  "gpui_platform",
  "image",
@@ -5364,9 +5365,13 @@ dependencies = [
  "rust_dbeaver_sql",
  "rust_dbeaver_sqlite",
  "rust_dbeaver_storage",
+ "rustls 0.23.49",
+ "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls 0.26.6",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

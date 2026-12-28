@@ -55,6 +55,10 @@ use crate::structure_editor::{
     DestructiveConfirmState, StructureFormField, StructureFormState, StructureSubTab,
 };
 use crate::theme::ThemePalette;
+use crate::updater::{
+    CURRENT_VERSION, InstallOutcome, ReleaseAsset, ReleaseInfo, UpdateCheckOutcome,
+    relaunch_updated_app,
+};
 
 const GRID_ROW_NUM_WIDTH: f32 = 46.0;
 const GRID_COL_WIDTH: f32 = 160.0;
@@ -192,11 +196,27 @@ struct ScrollbarDragState {
     track_travel: f32,
 }
 
+/// Estado do fluxo de verificação e instalação de atualizações via GitHub.
+#[derive(Debug, Clone)]
+enum UpdateModalState {
+    Idle,
+    Checking,
+    UpToDate {
+        current_version: String,
+        latest_version: String,
+    },
+    Available(ReleaseInfo),
+    Downloading(String),
+    Installed(InstallOutcome),
+    Error(String),
+}
+
 /// Comandos executáveis via menus, toolbar, atalhos ou Command Palette.
 #[derive(Debug, Clone, Copy)]
 enum PaletteCommand {
     OpenCommandPalette,
     OpenPreferences,
+    CheckUpdates,
     NewConnection,
     NewTableStructure,
     NewSqlTab,
@@ -277,6 +297,9 @@ pub struct RootView {
     conn_drag_source: Option<Uuid>,
     conn_drag_over: Option<Uuid>,
     prefs_ui: PreferencesUiState,
+    update_modal_open: bool,
+    update_state: UpdateModalState,
+    available_update: Option<ReleaseInfo>,
     persistence_status: SharedString,
 }
 
@@ -341,6 +364,9 @@ impl RootView {
             conn_drag_source: None,
             conn_drag_over: None,
             prefs_ui: PreferencesUiState::default(),
+            update_modal_open: false,
+            update_state: UpdateModalState::Idle,
+            available_update: None,
             persistence_status: SharedString::from("Configurações sincronizadas"),
         };
 
@@ -348,6 +374,9 @@ impl RootView {
             view.state.push_log(LogLevel::Warning, "storage", warning);
             view.persistence_status = SharedString::from("Aviso ao carregar dados locais");
         }
+
+        // Verificação silenciosa de nova versão no GitHub Releases ao iniciar.
+        view.check_for_updates_async(false, cx);
 
         view
     }
@@ -392,6 +421,113 @@ impl RootView {
             self.state
                 .push_log(LogLevel::Error, "storage", err.to_string());
         }
+    }
+
+    /// Verifica atualizações disponíveis no GitHub Releases de forma assíncrona.
+    fn check_for_updates_async(&mut self, open_modal: bool, cx: &mut Context<Self>) {
+        if open_modal {
+            self.update_modal_open = true;
+            self.update_state = UpdateModalState::Checking;
+            cx.notify();
+        }
+
+        let rx = self.bridge.check_for_updates();
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(UpdateCheckOutcome::UpdateAvailable {
+                        current_version: _,
+                        release,
+                    })) => {
+                        this.state.push_log(
+                            LogLevel::Info,
+                            "updater",
+                            format!("Nova versão disponível no GitHub: {}", release.tag_name),
+                        );
+                        this.available_update = Some(release.clone());
+                        if open_modal || this.update_modal_open {
+                            this.update_state = UpdateModalState::Available(release);
+                        }
+                    }
+                    Ok(Ok(UpdateCheckOutcome::UpToDate {
+                        current_version,
+                        latest_version,
+                    })) => {
+                        this.available_update = None;
+                        if open_modal || this.update_modal_open {
+                            this.update_state = UpdateModalState::UpToDate {
+                                current_version,
+                                latest_version,
+                            };
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if open_modal || this.update_modal_open {
+                            this.update_state = UpdateModalState::Error(err.clone());
+                        }
+                        this.state.push_log(
+                            LogLevel::Warning,
+                            "updater",
+                            format!("Falha ao verificar atualizações: {err}"),
+                        );
+                    }
+                    Err(_) => {
+                        if open_modal || this.update_modal_open {
+                            this.update_state = UpdateModalState::Error(
+                                "Canal de verificação de atualização foi encerrado.".to_string(),
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Baixa e instala/abre o artefato selecionado do GitHub Releases.
+    fn install_update_asset(&mut self, asset: ReleaseAsset, cx: &mut Context<Self>) {
+        let asset_name = asset.name.clone();
+        self.update_state = UpdateModalState::Downloading(asset_name.clone());
+        self.state.push_log(
+            LogLevel::Info,
+            "updater",
+            format!("Baixando atualização: {asset_name}"),
+        );
+        cx.notify();
+
+        let rx = self.bridge.download_and_install_update(asset);
+        cx.spawn(async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(install_outcome)) => {
+                        this.state.push_log(
+                            LogLevel::Info,
+                            "updater",
+                            format!("Atualização baixada com sucesso: {asset_name}"),
+                        );
+                        this.update_state = UpdateModalState::Installed(install_outcome);
+                    }
+                    Ok(Err(err)) => {
+                        this.state.push_log(
+                            LogLevel::Error,
+                            "updater",
+                            format!("Erro ao instalar atualização: {err}"),
+                        );
+                        this.update_state = UpdateModalState::Error(err);
+                    }
+                    Err(_) => {
+                        this.update_state = UpdateModalState::Error(
+                            "Falha interna ao aguardar download da atualização.".to_string(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_new_connection_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2853,6 +2989,16 @@ impl RootView {
                 self.filter_focused = false;
                 self.prefs_ui.editing_field = None;
             }
+            PaletteCommand::CheckUpdates => {
+                if let Some(release) = self.available_update.clone() {
+                    self.update_modal_open = true;
+                    self.update_state = UpdateModalState::Available(release);
+                    cx.notify();
+                } else {
+                    self.check_for_updates_async(true, cx);
+                }
+                return;
+            }
             PaletteCommand::NewConnection => {
                 self.open_new_connection_dialog(cx);
                 return;
@@ -3746,12 +3892,20 @@ impl RootView {
                     kind: MenuEntryAction::Command(PaletteCommand::OpenUserManager),
                 },
             ],
-            MenuKind::Ajuda => vec![MenuEntry {
-                label: "Preferências",
-                shortcut: "Ctrl+,",
-                icon_name: IconName::Settings,
-                kind: MenuEntryAction::Command(PaletteCommand::OpenPreferences),
-            }],
+            MenuKind::Ajuda => vec![
+                MenuEntry {
+                    label: "Verificar Atualizações...",
+                    shortcut: "",
+                    icon_name: IconName::Refresh,
+                    kind: MenuEntryAction::Command(PaletteCommand::CheckUpdates),
+                },
+                MenuEntry {
+                    label: "Preferências",
+                    shortcut: "Ctrl+,",
+                    icon_name: IconName::Settings,
+                    kind: MenuEntryAction::Command(PaletteCommand::OpenPreferences),
+                },
+            ],
         }
     }
 
@@ -7488,6 +7642,23 @@ impl RootView {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .when_some(self.available_update.clone(), |s, release| {
+                        s.child(
+                            div()
+                                .id("status-update-available")
+                                .px_2()
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(palette.primary_tint(0.18))
+                                .cursor_pointer()
+                                .text_color(palette.primary)
+                                .hover(|h| h.bg(palette.primary_tint(0.28)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.execute_command(PaletteCommand::CheckUpdates, cx);
+                                }))
+                                .child(format!("Atualização {}", release.tag_name)),
+                        )
+                    })
                     .child(
                         div()
                             .text_color(palette.text_secondary)
@@ -7696,6 +7867,12 @@ impl RootView {
                 "Ctrl+,",
                 IconName::Settings,
                 PaletteCommand::OpenPreferences,
+            ),
+            (
+                "Verificar Atualizações (GitHub)",
+                "",
+                IconName::Refresh,
+                PaletteCommand::CheckUpdates,
             ),
             (
                 "Mostrar aba Logs",
@@ -9181,6 +9358,7 @@ impl Render for RootView {
                 this.open_menu = None;
                 this.command_palette_open = false;
                 this.connection_dialog = None;
+                this.update_modal_open = false;
                 this.filter_focused = false;
                 this.autocomplete_items.clear();
                 cx.notify();
@@ -9277,6 +9455,364 @@ impl Render for RootView {
             .when_some(self.destructive_confirm.clone(), |s, confirm| {
                 s.child(self.render_destructive_confirm_modal(&confirm, &palette, cx))
             })
+            .when(self.update_modal_open, |s| {
+                s.child(self.render_update_modal(&palette, cx))
+            })
+    }
+}
+
+impl RootView {
+    /// Renderiza o modal de verificação e instalação de atualizações via GitHub Releases.
+    fn render_update_modal(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("update-modal-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(palette.backdrop())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(540.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.surface)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(42.0))
+                            .px_4()
+                            .border_b_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface_elevated)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(IconName::Refresh, 15.0, palette.primary))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child("Atualizações via GitHub"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("Versão atual: v{CURRENT_VERSION}")),
+                            ),
+                    )
+                    .child(match &self.update_state {
+                        UpdateModalState::Idle | UpdateModalState::Checking => div()
+                            .p_5()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::Refresh, 16.0, palette.primary))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(palette.text_primary)
+                                    .child("Consultando GitHub Releases..."),
+                            ),
+                        UpdateModalState::UpToDate {
+                            current_version,
+                            latest_version,
+                        } => div()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(IconName::Play, 15.0, palette.success))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(palette.text_primary)
+                                            .child("O KORO - Database Studio já está atualizado!"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!(
+                                        "Versão instalada: v{current_version} • Último release no GitHub: v{latest_version}"
+                                    )),
+                            ),
+                        UpdateModalState::Available(release) => {
+                            let release_clone = release.clone();
+                            let recommended = release.recommended_asset.clone();
+                            div()
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(palette.primary)
+                                                .child(release.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py(px(2.0))
+                                                .rounded(px(4.0))
+                                                .bg(palette.primary_tint(0.16))
+                                                .text_xs()
+                                                .text_color(palette.primary)
+                                                .child(release.tag_name.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .max_h(px(160.0))
+                                        .p_3()
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .bg(palette.background)
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .overflow_hidden()
+                                        .child(release.notes.clone()),
+                                )
+                                .when_some(recommended.clone(), |s, asset| {
+                                    let size_mb = asset.size as f64 / (1024.0 * 1024.0);
+                                    s.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .child(format!(
+                                                "Pacote recomendado: {} ({size_mb:.1} MB)",
+                                                asset.name
+                                            )),
+                                    )
+                                })
+                                .when(recommended.is_none(), |s| {
+                                    s.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.warning)
+                                            .child(format!(
+                                                "Nenhum pacote automático encontrado para este sistema. Release: {}",
+                                                release_clone.html_url
+                                            )),
+                                    )
+                                })
+                        }
+                        UpdateModalState::Downloading(name) => div()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(palette.text_primary)
+                                    .child(format!("Baixando {name}...")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child("Aguarde enquanto o pacote é transferido do GitHub Releases."),
+                            ),
+                        UpdateModalState::Installed(outcome) => {
+                            let (title, detail) = match outcome {
+                                InstallOutcome::ReplacedNeedsRestart(path) => (
+                                    "Atualização aplicada! Reinicie para usar a nova versão.",
+                                    format!("Executável atualizado em: {}", path.display()),
+                                ),
+                                InstallOutcome::DownloadedAndLaunched(path) => (
+                                    "Atualização baixada e aberta!",
+                                    format!("Arquivo salvo em: {}", path.display()),
+                                ),
+                                InstallOutcome::DownloadedOnly(path) => (
+                                    "Atualização baixada!",
+                                    format!("Execute manualmente o arquivo salvo em: {}", path.display()),
+                                ),
+                            };
+                            div()
+                                .p_5()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(palette.success)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .child(detail),
+                                )
+                        }
+                        UpdateModalState::Error(err) => div()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(palette.error)
+                                    .child("Não foi possível concluir a atualização"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(err.clone()),
+                            ),
+                    })
+                    .child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface_elevated)
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .when(
+                                !matches!(
+                                    self.update_state,
+                                    UpdateModalState::Checking | UpdateModalState::Downloading(_)
+                                ),
+                                |s| {
+                                    s.child(
+                                        div()
+                                            .id("update-recheck-btn")
+                                            .px_3()
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(palette.border)
+                                            .bg(palette.surface)
+                                            .hover(|h| h.bg(palette.background))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(palette.text_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.check_for_updates_async(true, cx);
+                                            }))
+                                            .child("Verificar Novamente"),
+                                    )
+                                },
+                            )
+                            .when_some(
+                                match &self.update_state {
+                                    UpdateModalState::Available(r) => r.recommended_asset.clone(),
+                                    _ => None,
+                                },
+                                |s, asset| {
+                                    s.child(
+                                        div()
+                                            .id("update-install-btn")
+                                            .px_3()
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .bg(palette.primary)
+                                            .hover(|h| h.bg(palette.primary_hover))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(palette.text_on_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.install_update_asset(asset.clone(), cx);
+                                            }))
+                                            .child("Baixar e Instalar"),
+                                    )
+                                },
+                            )
+                            .when_some(
+                                match &self.update_state {
+                                    UpdateModalState::Installed(
+                                        InstallOutcome::ReplacedNeedsRestart(p),
+                                    ) => Some(p.clone()),
+                                    _ => None,
+                                },
+                                |s, path| {
+                                    s.child(
+                                        div()
+                                            .id("update-relaunch-btn")
+                                            .px_3()
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .bg(palette.primary)
+                                            .hover(|h| h.bg(palette.primary_hover))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(palette.text_on_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Err(err) = relaunch_updated_app(Some(&path))
+                                                {
+                                                    this.update_state =
+                                                        UpdateModalState::Error(err);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child("Reiniciar Agora"),
+                                    )
+                                },
+                            )
+                            .child(
+                                div()
+                                    .id("update-close-btn")
+                                    .px_3()
+                                    .py(px(6.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.surface)
+                                    .hover(|h| h.bg(palette.background))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(palette.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.update_modal_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child("Fechar"),
+                            ),
+                    ),
+            )
     }
 }
 

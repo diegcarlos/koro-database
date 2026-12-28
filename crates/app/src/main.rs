@@ -11,6 +11,7 @@ mod preferences_ui;
 mod sql_editor;
 mod structure_editor;
 mod theme;
+mod updater;
 
 use std::sync::Arc;
 

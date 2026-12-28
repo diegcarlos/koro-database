@@ -339,4 +339,29 @@ impl AsyncBridge {
 
         rx
     }
+
+    /// Verifica atualizações disponíveis no GitHub Releases no runtime Tokio.
+    pub fn check_for_updates(
+        &self,
+    ) -> oneshot::Receiver<Result<crate::updater::UpdateCheckOutcome, String>> {
+        let (tx, rx) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let result = crate::updater::check_for_updates().await;
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
+    /// Baixa e instala (ou abre) um artefato de atualização do GitHub no runtime Tokio.
+    pub fn download_and_install_update(
+        &self,
+        asset: crate::updater::ReleaseAsset,
+    ) -> oneshot::Receiver<Result<crate::updater::InstallOutcome, String>> {
+        let (tx, rx) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let result = crate::updater::download_and_install_asset(asset).await;
+            let _ = tx.send(result);
+        });
+        rx
+    }
 }
