@@ -61,6 +61,62 @@ const GRID_COL_WIDTH: f32 = 160.0;
 const RESULTS_ROW_NUM_WIDTH: f32 = 38.0;
 const RESULTS_COL_WIDTH: f32 = 150.0;
 
+/// Tooltip reutilizável com título e descrição para ações e ícones da interface.
+struct ActionTooltip {
+    title: SharedString,
+    description: SharedString,
+    palette: ThemePalette,
+}
+
+impl Render for ActionTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(250.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(self.palette.border)
+            .bg(self.palette.surface_elevated)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(self.palette.text_primary)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.palette.text_secondary)
+                    .child(self.description.clone()),
+            )
+    }
+}
+
+/// Constrói um closure de tooltip para elementos interativos do GPUI.
+fn action_tooltip(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    palette: &ThemePalette,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let title = title.into();
+    let description = description.into();
+    let palette = *palette;
+    move |_, cx| {
+        cx.new(|_| ActionTooltip {
+            title: title.clone(),
+            description: description.clone(),
+            palette,
+        })
+        .into()
+    }
+}
+
 /// Menus disponíveis na barra superior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuKind {
@@ -4173,6 +4229,11 @@ impl RootView {
                                     .rounded(px(4.0))
                                     .cursor_pointer()
                                     .hover(|h| h.bg(palette.surface_elevated))
+                                    .tooltip(action_tooltip(
+                                        "Nova Conexão",
+                                        "Abre o assistente para criar e configurar uma nova conexão de banco de dados.",
+                                        palette,
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_new_connection_dialog(cx);
                                     }))
@@ -4185,6 +4246,11 @@ impl RootView {
                                     .rounded(px(4.0))
                                     .cursor_pointer()
                                     .hover(|h| h.bg(palette.surface_elevated))
+                                    .tooltip(action_tooltip(
+                                        "Atualizar Metadados",
+                                        "Recarrega schemas, tabelas e objetos da conexão selecionada.",
+                                        palette,
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(id) = this.state.selected_connection_id {
                                             this.refresh_connection_metadata(id, cx);
@@ -4271,6 +4337,19 @@ impl RootView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .tooltip(action_tooltip(
+                                if fav_only {
+                                    "Mostrar Todas as Conexões"
+                                } else {
+                                    "Filtrar Favoritas"
+                                },
+                                if fav_only {
+                                    "Exibe todas as conexões salvas na lista."
+                                } else {
+                                    "Exibe apenas as conexões marcadas como favoritas."
+                                },
+                                palette,
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.toggle_favorites_only();
                                 cx.notify();
@@ -4441,12 +4520,33 @@ impl RootView {
                                             .min_w_0()
                                             .child(
                                                 div()
+                                                    .id(SharedString::from(format!(
+                                                        "conn-driver-{id}"
+                                                    )))
                                                     .relative()
                                                     .size(px(22.0))
                                                     .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
+                                                    .tooltip(action_tooltip(
+                                                        format!(
+                                                            "{} • {}",
+                                                            conn.driver.display_name(),
+                                                            if is_connecting {
+                                                                "Conectando..."
+                                                            } else if is_connected {
+                                                                "Online"
+                                                            } else {
+                                                                "Offline"
+                                                            }
+                                                        ),
+                                                        format!(
+                                                            "Endpoint: {} — arraste o card para reordenar.",
+                                                            conn.endpoint_label()
+                                                        ),
+                                                        palette,
+                                                    ))
                                                     .child(driver_logo(conn.driver, 18.0))
                                                     .child(
                                                         div()
@@ -4490,6 +4590,19 @@ impl RootView {
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .hover(|h| h.bg(palette.surface_elevated))
+                                                    .tooltip(action_tooltip(
+                                                        if is_fav {
+                                                            "Remover dos Favoritos"
+                                                        } else {
+                                                            "Favoritar Conexão"
+                                                        },
+                                                        if is_fav {
+                                                            "Remove esta conexão da lista de favoritas."
+                                                        } else {
+                                                            "Marca esta conexão como favorita para acesso rápido."
+                                                        },
+                                                        palette,
+                                                    ))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.state.toggle_favorite_connection(id);
                                                         this.persist_connections();
@@ -4518,6 +4631,19 @@ impl RootView {
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .hover(|h| h.bg(palette.surface_elevated))
+                                                    .tooltip(action_tooltip(
+                                                        if is_connected {
+                                                            "Desconectar"
+                                                        } else {
+                                                            "Conectar"
+                                                        },
+                                                        if is_connected {
+                                                            "Encerra a sessão ativa com este banco de dados."
+                                                        } else {
+                                                            "Estabelece conexão e carrega os metadados do banco."
+                                                        },
+                                                        palette,
+                                                    ))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if is_connected {
                                                             this.disconnect_profile(id, cx);
@@ -4546,6 +4672,11 @@ impl RootView {
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .hover(|h| h.bg(palette.surface_elevated))
+                                                    .tooltip(action_tooltip(
+                                                        "Editar Conexão",
+                                                        "Altera host, porta, credenciais, SSL ou propriedades desta conexão.",
+                                                        palette,
+                                                    ))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.open_edit_connection_dialog(id, cx);
                                                     }))
@@ -4562,6 +4693,11 @@ impl RootView {
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .hover(|h| h.bg(palette.surface_elevated))
+                                                    .tooltip(action_tooltip(
+                                                        "Duplicar Conexão",
+                                                        "Cria uma cópia desta conexão com as mesmas configurações.",
+                                                        palette,
+                                                    ))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.duplicate_profile(id, cx);
                                                     }))
@@ -4578,6 +4714,11 @@ impl RootView {
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .hover(|h| h.bg(palette.surface_elevated))
+                                                    .tooltip(action_tooltip(
+                                                        "Excluir Conexão",
+                                                        "Remove permanentemente esta conexão da lista salva.",
+                                                        palette,
+                                                    ))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.delete_profile(id, cx);
                                                     }))
